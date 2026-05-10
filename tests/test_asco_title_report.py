@@ -1,0 +1,128 @@
+import argparse
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+import asco_title_report as report
+
+
+class TitleReportTest(unittest.TestCase):
+    def test_drug_matching_is_case_insensitive_boundary_aware_and_canonical(self):
+        entries = [
+            report.DrugEntry("galunisertib", ("LY2157299",)),
+            report.DrugEntry("enzalutamide", ()),
+            report.DrugEntry("bevacizumab", ("BEV",)),
+        ]
+        patterns = report.compile_drug_patterns(entries)
+
+        title = "Can TGF-beta inhibition (LY2157299) enhance response to enzalutamide? BEV-like controls."
+
+        self.assertEqual(report.find_drugs(title, patterns), ["galunisertib", "enzalutamide"])
+
+    def test_rows_sort_by_numeric_abstract_number_and_split_authors(self):
+        records = [
+            {
+                "abstract_number": "e23012",
+                "title_text": "Oral darolutamide therapy.",
+                "authors": [{"name": "First A"}, {"name": "Second B"}, {"name": "Third C"}],
+                "presentation_id": "1",
+            },
+            {
+                "abstract_number": "2527",
+                "title_text": "QLF31907 in melanoma.",
+                "authors": [{"name": "Only Author"}],
+                "presentation_id": "2",
+            },
+        ]
+        args = argparse.Namespace(first_author=None, author=None, drug=None)
+        rows = report.build_rows(
+            records,
+            [report.DrugEntry("darolutamide", ()), report.DrugEntry("QLF31907", ())],
+            args,
+        )
+
+        self.assertEqual([row["abstract_number"] for row in rows], ["2527", "e23012"])
+        self.assertEqual(rows[1]["first_author"], "First A")
+        self.assertEqual(rows[1]["other_authors"], "Second B; Third C")
+        self.assertEqual(rows[1]["drugs"], "darolutamide")
+
+    def test_filters_apply_to_first_author_any_author_and_drug(self):
+        rows = [
+            {
+                "first_author": "Nicole Metri",
+                "_all_authors": ["Nicole Metri", "Russell Szmulewitz"],
+                "_drug_names": ["galunisertib", "enzalutamide"],
+            },
+            {
+                "first_author": "Jun Guo",
+                "_all_authors": ["Jun Guo", "Lu Si"],
+                "_drug_names": ["QLF31907"],
+            },
+        ]
+
+        self.assertEqual(len(report.filter_rows(rows, first_author="nicole")), 1)
+        self.assertEqual(len(report.filter_rows(rows, author="szmulewitz")), 1)
+        self.assertEqual(len(report.filter_rows(rows, drug="qlf")), 1)
+
+    def test_load_drugs_from_sqlite_matches_tsv_shape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "drugs.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE drugs (
+                        chembl_id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        max_phase TEXT,
+                        include_for_matching INTEGER NOT NULL DEFAULT 1,
+                        exclusion_reason TEXT
+                    );
+                    CREATE TABLE drug_aliases (
+                        chembl_id TEXT NOT NULL,
+                        alias TEXT NOT NULL,
+                        alias_key TEXT NOT NULL,
+                        syn_type TEXT,
+                        include_for_matching INTEGER NOT NULL DEFAULT 1,
+                        exclusion_reason TEXT,
+                        english_zipf REAL,
+                        PRIMARY KEY (chembl_id, alias_key)
+                    );
+                    INSERT INTO drugs VALUES ('CHEMBL1', 'venetoclax', '4', 1, NULL);
+                    INSERT INTO drugs VALUES ('CHEMBL2', 'WARFARIN', '4', 0, 'non-oncology supportive/other');
+                    INSERT INTO drug_aliases VALUES ('CHEMBL1', 'ABT-199', 'abt-199', 'RESEARCH_CODE', 1, NULL, NULL);
+                    INSERT INTO drug_aliases VALUES ('CHEMBL1', 'Venclexta', 'venclexta', 'TRADE_NAME', 1, NULL, NULL);
+                    INSERT INTO drug_aliases VALUES ('CHEMBL1', 'Choice', 'choice', 'TRADE_NAME', 0, 'common English word, zipf=4.72', 4.72);
+                    INSERT INTO drug_aliases VALUES ('CHEMBL2', 'NSC-59813', 'nsc-59813', 'RESEARCH_CODE', 1, NULL, NULL);
+                    """
+                )
+
+            entries = report.load_drugs_from_sqlite(db_path)
+
+        self.assertEqual(entries, [report.DrugEntry("venetoclax", ("ABT-199", "Venclexta"))])
+
+    def test_load_drug_entries_requires_exactly_one_source(self):
+        neither = argparse.Namespace(drug_db=None, drugs=None)
+        both = argparse.Namespace(drug_db=Path("drugs.sqlite"), drugs=Path("drugs.tsv"))
+
+        with self.assertRaises(ValueError):
+            report.load_drug_entries(neither)
+        with self.assertRaises(ValueError):
+            report.load_drug_entries(both)
+
+    def test_parser_accepts_drug_db_or_drugs(self):
+        parser = report.build_parser()
+
+        sqlite_args = parser.parse_args(["--input", "in.jsonl", "--drug-db", "drugs.sqlite", "--out", "out.xlsx"])
+        tsv_args = parser.parse_args(["--input", "in.jsonl", "--drugs", "drugs.tsv", "--out", "out.xlsx"])
+
+        self.assertEqual(sqlite_args.drug_db, Path("drugs.sqlite"))
+        self.assertEqual(tsv_args.drugs, Path("drugs.tsv"))
+
+
+if __name__ == "__main__":
+    unittest.main()

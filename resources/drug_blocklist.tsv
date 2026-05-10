@@ -1,0 +1,6 @@
+chembl_id	name	category	reason
+CHEMBL1464	WARFARIN	non-oncology supportive/other	Anticoagulant; ChEMBL cancer indications do not make this an intended oncology drug title match.
+CHEMBL4650299	HEPARIN	non-oncology supportive/other	Anticoagulant; supportive/other context rather than anti-cancer drug title match.
+CHEMBL1201657	HEPARIN SODIUM	non-oncology supportive/other	Anticoagulant; supportive/other context rather than anti-cancer drug title match.
+CHEMBL1543	GLUTATHIONE	endogenous/metabolic compound	Endogenous metabolic compound; avoid title-level drug false positives.
+CHEMBL112570	CHOLESTEROL	endogenous/metabolic compound	Endogenous metabolic compound; avoid title-level drug false positives.

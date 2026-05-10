@@ -49,3 +49,119 @@ The optional `--include-jco` mode attempts to fetch each `ascopubs.org/doi/...`
 page after a separate `--jco-delay` delay. In testing, ASCO GraphQL exposed the
 author affiliations already, while the JCO DOI page returned HTTP 403 to a
 simple script request, so JCO fetching is disabled by default.
+
+## 2026 Annual Meeting Title Report
+
+Install the Excel writer dependency:
+
+```bash
+.venv/bin/pip install -r requirements.txt
+```
+
+Build a cancer-focused drug vocabulary from ChEMBL:
+
+```bash
+.venv/bin/python tools/build_drug_vocabulary.py \
+  --sqlite-out data/chembl_cancer.sqlite \
+  --tsv-out resources/drugs_chembl_cancer.tsv \
+  --delay 0.5 \
+  --jitter 0.5
+```
+
+For a quick network smoke test, add `--limit 10`. The builder uses ChEMBL drug
+indications, applies cancer/EFO/MeSH label matching, fetches molecule synonyms,
+fetches mechanisms and molecular targets for selected cancer drugs, and writes
+a SQLite database that can be used directly by the title report. If `--tsv-out`
+is supplied, it also writes a human-readable TSV export. Raw API responses are
+cached under `data/raw/chembl`.
+
+Collect a small sample of 2026 ASCO Annual Meeting title records:
+
+```bash
+.venv/bin/python tools/asco_collect.py \
+  --year 2026 \
+  --meeting "ASCO Annual Meeting" \
+  --limit 25 \
+  --out data/asco_2026_annual_sample25.jsonl
+```
+
+Generate an Excel workbook from a JSONL file and the ChEMBL SQLite vocabulary:
+
+```bash
+.venv/bin/python tools/asco_title_report.py \
+  --input data/asco_2026_annual_sample25.jsonl \
+  --drug-db data/chembl_cancer.sqlite \
+  --out data/asco_2026_annual_titles_sample25.xlsx
+```
+
+For a small user-maintained drug list, use an explicit CSV/TSV vocabulary:
+
+```bash
+.venv/bin/python tools/asco_title_report.py \
+  --input data/asco_2026_annual_sample25.jsonl \
+  --drugs resources/drugs_chembl_cancer.tsv \
+  --out data/asco_2026_annual_titles_sample25.xlsx
+```
+
+The CSV/TSV drug list must include `name`; it may also include `aliases`, with
+aliases separated by semicolons. The report supports optional case-insensitive
+filters: `--first-author`, `--author`, and `--drug`.
+
+`resources/drugs_sample.tsv` remains a small hand-edited fixture for tests and
+experiments.
+
+### Drug Vocabulary Inputs
+
+`tools/asco_title_report.py` requires exactly one explicit vocabulary source:
+`--drug-db` for SQLite, or `--drugs` for CSV/TSV. It does not silently choose
+whichever vocabulary artifact happens to exist, because a stale TSV should not
+override a newer database.
+
+SQLite is the canonical store for the ChEMBL vocabulary because it can represent
+one-to-many relationships such as aliases, indications, mechanisms, and
+molecular targets. The TSV is retained because it is easy to inspect, review,
+and edit by hand; it works well for quick experiments and tests; it is portable
+to tools such as Excel and R; and it gives us a simple fallback export that is
+independent of future database schema changes.
+
+Some ChEMBL trade names are ordinary English words. Those aliases are preserved
+in SQLite for auditability, but excluded from title matching when they are
+likely to create false positives. The builder keeps drug-like aliases such as
+research codes, aliases with digits or code-like punctuation, regulatory names,
+and recognizable drug suffixes. Plain single-word aliases are checked with
+`wordfreq`; by default, aliases with English Zipf frequency `>= 3.5` are
+excluded. For `syn_type = OTHER`, broad biology phrases containing terms like
+`growth factor`, `receptor`, `ligand`, `protein`, `antigen`, `cytokine`,
+`interleukin`, `hormone`, `enzyme`, `fusion protein`, or `glycoprotein` are
+also excluded because they are prone to describing biomarkers or disease
+biology rather than drug mentions. `resources/alias_blocklist.txt` remains a
+manual fallback for unsafe individual aliases.
+
+Some ChEMBL compounds have cancer indications but are not intended anti-cancer
+drug title matches, such as anticoagulants or endogenous metabolic compounds.
+Those belong in `resources/drug_blocklist.tsv`, which suppresses the canonical
+drug name and all aliases from matching while preserving the full ChEMBL record
+in SQLite. Both blocklists are matching filters, not deletion filters.
+
+Excluded aliases have `include_for_matching = 0`, an `exclusion_reason`, and,
+when available, `english_zipf`; TSV exports include only match-enabled drugs
+and aliases. To inspect excluded aliases:
+
+```bash
+sqlite3 data/chembl_cancer.sqlite \
+  "select d.name, a.alias, a.syn_type, a.english_zipf, a.exclusion_reason
+   from drug_aliases a
+   join drugs d on d.chembl_id = a.chembl_id
+   where a.include_for_matching = 0
+   order by lower(a.alias), d.name;"
+```
+
+To inspect excluded compounds:
+
+```bash
+sqlite3 data/chembl_cancer.sqlite \
+  "select chembl_id, name, exclusion_reason
+   from drugs
+   where include_for_matching = 0
+   order by lower(name);"
+```
