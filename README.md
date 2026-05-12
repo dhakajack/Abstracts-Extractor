@@ -110,6 +110,60 @@ filters: `--first-author`, `--author`, and `--drug`.
 `resources/drugs_sample.tsv` remains a small hand-edited fixture for tests and
 experiments.
 
+### LLM-Assisted Drug Discovery
+
+The deterministic title report finds drugs that are already present in the
+local ChEMBL vocabulary. To look for investigational agents or development
+codes that ChEMBL matching misses, use the separate OpenAI-backed discovery
+tool. Put your API key in a local `.env` file, which is ignored by git:
+
+```bash
+cp .env.example .env
+# edit .env and set OPENAI_API_KEY
+```
+
+Run the LLM pass on the existing ASCO JSONL and ChEMBL SQLite vocabulary:
+
+```bash
+.venv/bin/python tools/asco_llm_drug_discovery.py \
+  --input data/asco_2026_annual_sample200.jsonl \
+  --drug-db data/chembl_cancer.sqlite \
+  --analysis-db data/asco_title_llm.sqlite \
+  --out data/asco_2026_annual_titles_llm_sample200.xlsx \
+  --model gpt-5-mini \
+  --batch-size 20 \
+  --resume
+```
+
+The tool sends only title-level public metadata to OpenAI: presentation ID,
+abstract number, title, and the ChEMBL drugs already found locally. It asks for
+specific drug names that literally appear in the title, then marks each LLM
+mention as either `chembl_matched` or `llm_only` by comparing against local
+ChEMBL preferred names and aliases. `llm_only` means absent from the current
+matcher, not necessarily new or investigational.
+
+The LLM prompt and post-processing intentionally exclude classes, modalities,
+and mechanisms such as `CDK4/6 inhibitors`, `PD-1 blockade`, `CAR T-cell
+therapy`, `antibody-drug conjugates`, `aromatase inhibitor`, chemotherapy, and
+radiotherapy. Parenthetical alternatives that look like code numbers, brand
+names, INNs, or alternate drug names are retained as synonyms, for example
+`tersolisib (LY4064809/STX-478)` becomes `tersolisib` with synonyms
+`LY4064809` and `STX-478`. Mere abbreviations of a single drug name, such as
+`BEV` for bevacizumab, are not retained as synonyms.
+
+Raw OpenAI responses are cached under `data/raw/openai_title_drugs`, and parsed
+mentions are stored in the separate analysis database. To inspect LLM-only
+candidates:
+
+```bash
+sqlite3 data/asco_title_llm.sqlite \
+  "select presentation_id, normalized_name, confidence, reason
+   from drug_mentions
+   where match_category = 'llm_only'
+     and is_therapeutic_agent = 1
+   order by normalized_name;"
+```
+
 ### Drug Vocabulary Inputs
 
 `tools/asco_title_report.py` requires exactly one explicit vocabulary source:

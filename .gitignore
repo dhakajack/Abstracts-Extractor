@@ -22,6 +22,9 @@ data/*.xlsx
 data/*.sqlite
 data/raw/
 
+# Local example/reference documents
+CitelineDrugs/
+
 # Logs and transient files
 *.log
 *.tmp
