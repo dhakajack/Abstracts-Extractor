@@ -35,6 +35,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                         {
                             "span_text": "Ribociclib",
                             "normalized_name": "ribociclib",
+                            "drug_type": "NA",
                             "confidence": "high",
                             "reason": "named therapeutic agent",
                             "is_therapeutic_agent": True,
@@ -42,6 +43,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                         {
                             "span_text": "ABC-123",
                             "normalized_name": "ABC-123",
+                            "drug_type": "NA",
                             "confidence": "medium",
                             "reason": "drug-like development code",
                             "is_therapeutic_agent": True,
@@ -56,6 +58,118 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertEqual([mention.match_category for mention in mentions], ["chembl_matched", "llm_only"])
         self.assertTrue(mentions[0].chembl_matched)
         self.assertFalse(mentions[1].chembl_matched)
+
+    def test_parse_response_extracts_drug_types_and_target_cancer(self):
+        batch = [
+            llm.TitleInput(
+                presentation_id="p1a",
+                abstract_number="1",
+                title="A phase 1a study of monoclonal antibody tipimab and VEGFR-receptor inhibitor fusumib in NSCLC",
+                first_author="First A",
+                other_authors="",
+                asco_url="",
+                journal_citation="",
+                chembl_drugs=(),
+            )
+        ]
+        payload = {
+            "titles": [
+                {
+                    "presentation_id": "p1a",
+                    "target_cancer": "NSCLC",
+                    "mentions": [
+                        {
+                            "span_text": "tipimab",
+                            "normalized_name": "tipimab",
+                            "synonyms": [],
+                            "drug_type": "monoclonal antibody",
+                            "confidence": "high",
+                            "reason": "title states monoclonal antibody",
+                            "is_therapeutic_agent": True,
+                        },
+                        {
+                            "span_text": "fusumib",
+                            "normalized_name": "fusumib",
+                            "synonyms": [],
+                            "drug_type": "VEGFR-receptor inhibitor",
+                            "confidence": "high",
+                            "reason": "title states VEGFR-receptor inhibitor",
+                            "is_therapeutic_agent": True,
+                        },
+                    ],
+                }
+            ]
+        }
+
+        mentions = llm.parse_llm_response(payload, batch, set())
+        annotations = llm.parse_title_annotations(payload, batch)
+        rows = llm.build_rows(batch, mentions, annotations)
+
+        self.assertEqual([mention.drug_type for mention in mentions], ["monoclonal antibody", "VEGFR-receptor inhibitor"])
+        self.assertEqual(annotations["p1a"].target_cancer, "NSCLC")
+        self.assertEqual(rows[0]["target_cancer"], "NSCLC")
+        self.assertEqual(rows[0]["llm_drug_types"], "tipimab: monoclonal antibody | fusumib: VEGFR-receptor inhibitor")
+
+    def test_suffix_only_type_does_not_infer_drug_type_but_cancer_is_extracted(self):
+        batch = [
+            llm.TitleInput(
+                presentation_id="p1b",
+                abstract_number="1",
+                title="Biomarker analysis of tipimab in NSCLC",
+                first_author="First A",
+                other_authors="",
+                asco_url="",
+                journal_citation="",
+                chembl_drugs=(),
+            )
+        ]
+        payload = {
+            "titles": [
+                {
+                    "presentation_id": "p1b",
+                    "target_cancer": "NA",
+                    "mentions": [
+                        {
+                            "span_text": "tipimab",
+                            "normalized_name": "tipimab",
+                            "synonyms": [],
+                            "drug_type": "NA",
+                            "confidence": "high",
+                            "reason": "title names the drug but does not state type",
+                            "is_therapeutic_agent": True,
+                        }
+                    ],
+                }
+            ]
+        }
+
+        mentions = llm.parse_llm_response(payload, batch, set())
+        annotations = llm.parse_title_annotations(payload, batch)
+
+        self.assertEqual(mentions[0].drug_type, "NA")
+        self.assertEqual(annotations["p1b"].target_cancer, "NSCLC")
+
+    def test_target_cancer_fallback_extracts_explicit_cancer_phrases(self):
+        cases = [
+            (
+                "Neoadjuvant atirmociclib plus letrozole versus letrozole alone in HR+/HER2− breast cancer: Results from FourLight-2.",
+                "breast cancer",
+            ),
+            (
+                "Overall survival subgroup analyses for relacorilant plus nab-paclitaxel in patients with platinum-resistant ovarian cancer.",
+                "platinum-resistant ovarian cancer",
+            ),
+            (
+                "First-line therapy in EGFR-mutant NSCLC.",
+                "EGFR-mutant NSCLC",
+            ),
+            ("Dose escalation of ABC-123 in advanced solid tumors.", "advanced solid tumors"),
+            ("Pharmacokinetic analysis of ABC-123.", "NA"),
+        ]
+
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(llm.target_cancer_from_title(title), expected)
 
     def test_biology_receptor_status_can_be_recorded_as_non_therapeutic(self):
         batch = [
@@ -78,6 +192,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                         {
                             "span_text": "human epidermal growth factor receptor 2-negative",
                             "normalized_name": "HER2-negative",
+                            "drug_type": "NA",
                             "confidence": "high",
                             "reason": "receptor status, not a therapeutic agent",
                             "is_therapeutic_agent": False,
@@ -121,6 +236,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
             chembl_matched=False,
             match_category="llm_only",
             synonyms=("ABC-123",),
+            drug_type="small molecule inhibitor",
         )
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "analysis.sqlite"
@@ -136,12 +252,18 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                 run_id = llm.start_run(connection, args)
                 llm.write_batch_status(connection, run_id, "abc", "gpt-5-mini", "ok", 1, cache_path)
                 llm.write_mentions(connection, run_id, [mention])
+                llm.write_title_annotations(connection, run_id, [llm.TitleAnnotation("p4", "NSCLC")])
                 stored = connection.execute(
-                    "select normalized_name, match_category, synonyms_json from drug_mentions where run_id = ?",
+                    "select normalized_name, match_category, synonyms_json, drug_type from drug_mentions where run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                annotation = connection.execute(
+                    "select target_cancer from title_annotations where run_id = ? and presentation_id = 'p4'",
                     (run_id,),
                 ).fetchone()
 
-        self.assertEqual(stored, ("XYZ-001", "llm_only", '["ABC-123"]'))
+        self.assertEqual(stored, ("XYZ-001", "llm_only", '["ABC-123"]', "small molecule inhibitor"))
+        self.assertEqual(annotation, ("NSCLC",))
 
     def test_resume_uses_cache_without_calling_openai(self):
         batch = [
@@ -156,6 +278,34 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
             loaded = llm.load_or_fetch_batch(batch, args, cache_path)
 
         self.assertEqual(loaded, cached)
+
+    def test_schema_migrates_existing_drug_mentions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "analysis.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE drug_mentions (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        span_text TEXT,
+                        normalized_name TEXT,
+                        confidence TEXT,
+                        reason TEXT,
+                        is_therapeutic_agent INTEGER,
+                        chembl_matched INTEGER,
+                        match_category TEXT,
+                        synonyms_json TEXT NOT NULL DEFAULT '[]',
+                        PRIMARY KEY (run_id, presentation_id, normalized_name, span_text, match_category)
+                    );
+                    """
+                )
+                llm.create_schema(connection)
+                mention_columns = {row[1] for row in connection.execute("PRAGMA table_info(drug_mentions)")}
+                annotation_columns = {row[1] for row in connection.execute("PRAGMA table_info(title_annotations)")}
+
+        self.assertIn("drug_type", mention_columns)
+        self.assertIn("target_cancer", annotation_columns)
 
     def test_parenthetical_codes_are_stored_as_synonyms(self):
         batch = [
@@ -300,6 +450,49 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertFalse(llm.is_generic_class_or_modality("tolododekin alfa"))
         self.assertFalse(llm.is_generic_class_or_modality("envafolimab"))
         self.assertFalse(llm.is_generic_class_or_modality("puxitatug samrotecan"))
+
+    def test_leading_study_name_before_colon_is_excluded(self):
+        batch = [
+            llm.TitleInput(
+                presentation_id="p9",
+                abstract_number="144",
+                title="CAR-144: A phase 1 study of umbolomab in lung cancer.",
+                first_author="First A",
+                other_authors="",
+                asco_url="",
+                journal_citation="",
+                chembl_drugs=(),
+            )
+        ]
+        payload = {
+            "titles": [
+                {
+                    "presentation_id": "p9",
+                    "mentions": [
+                        {
+                            "span_text": "CAR-144",
+                            "normalized_name": "CAR-144",
+                            "synonyms": [],
+                            "confidence": "medium",
+                            "reason": "drug-like code",
+                            "is_therapeutic_agent": True,
+                        },
+                        {
+                            "span_text": "umbolomab",
+                            "normalized_name": "umbolomab",
+                            "synonyms": [],
+                            "confidence": "high",
+                            "reason": "specific drug name in title",
+                            "is_therapeutic_agent": True,
+                        },
+                    ],
+                }
+            ]
+        }
+
+        mentions = llm.parse_llm_response(payload, batch, set())
+
+        self.assertEqual([mention.normalized_name for mention in mentions], ["umbolomab"])
 
 
 if __name__ == "__main__":

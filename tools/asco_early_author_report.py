@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""Generate an Excel report of first authors linked to early-development ASCO title drugs."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import re
+import sqlite3
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+import asco_llm_drug_discovery as llm_report
+import asco_title_report as title_report
+import pycountry
+
+import build_drug_vocabulary as vocab
+
+
+REPORT_COLUMNS = [
+    "first_author_last_first",
+    "first_author",
+    "first_author_affiliation",
+    "first_author_country",
+    "first_author_country_iso3",
+    "first_author_country_source",
+    "drug_name",
+    "drug_source",
+    "early_development_tier",
+    "early_development_reason",
+    "chembl_id",
+    "chembl_max_phase",
+    "drug_type",
+    "target_cancer",
+    "llm_synonyms",
+    "llm_confidence",
+    "llm_reason",
+    "abstract_number",
+    "title",
+    "presentation_id",
+    "asco_url",
+    "journal_citation",
+    "all_chembl_drugs",
+    "all_llm_only_drugs",
+]
+
+
+@dataclass(frozen=True)
+class DrugMetadata:
+    chembl_id: str
+    name: str
+    max_phase: str
+
+
+@dataclass(frozen=True)
+class LlmOnlyMention:
+    presentation_id: str
+    drug_name: str
+    synonyms: tuple[str, ...]
+    confidence: str
+    reason: str
+    drug_type: str = "NA"
+
+
+COUNTRY_ALIASES = {
+    "hong kong": ("Hong Kong", "HKG"),
+    "south korea": ("South Korea", "KOR"),
+    "taiwan, china": ("Taiwan, China", "TWN"),
+    "uk": ("United Kingdom", "GBR"),
+    "u.k.": ("United Kingdom", "GBR"),
+    "usa": ("United States", "USA"),
+    "u.s.": ("United States", "USA"),
+    "u.s.a.": ("United States", "USA"),
+}
+
+US_SUBDIVISION_SUFFIXES = frozenset(
+    subdivision.code.split("-")[-1].upper() for subdivision in pycountry.subdivisions.get(country_code="US")
+)
+CANADA_SUBDIVISION_SUFFIXES = frozenset(
+    subdivision.code.split("-")[-1].upper() for subdivision in pycountry.subdivisions.get(country_code="CA")
+)
+
+
+def parse_phase(value: str | None) -> float | None:
+    value = title_report.clean_cell(value)
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def early_tier_for_phase(value: str | None) -> tuple[str, str] | None:
+    cleaned = title_report.clean_cell(value)
+    phase = parse_phase(cleaned)
+    if phase is None:
+        return ("phase_missing_preclinical", "ChEMBL max_phase is missing or non-numeric")
+    if phase <= -1:
+        return ("phase_unknown_candidate", "ChEMBL max_phase is unknown (-1)")
+    if phase <= 1:
+        return ("definite_early_phase", f"ChEMBL max_phase {cleaned} is <= 1")
+    if phase == 2:
+        return ("phase_2_or_mixed", "ChEMBL max_phase is 2, which can include phase 2 and some mixed phase 2/3 cases")
+    return None
+
+
+def author_last_first(name: str) -> str:
+    cleaned = title_report.clean_cell(name)
+    if not cleaned:
+        return ""
+    if "," in cleaned:
+        return cleaned
+    parts = cleaned.split()
+    if len(parts) < 2:
+        return cleaned
+    suffix = ""
+    suffixes = {"jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "v"}
+    if parts[-1].casefold().strip(".") in {item.strip(".") for item in suffixes}:
+        suffix = parts.pop()
+    if len(parts) < 2:
+        return cleaned
+    last = parts[-1]
+    first = " ".join(parts[:-1])
+    value = f"{last}, {first}"
+    if suffix:
+        value = f"{value}, {suffix}"
+    return value
+
+
+def first_author(record: dict[str, Any]) -> dict[str, str]:
+    authors = record.get("authors") or []
+    if not authors:
+        return {"name": "", "affiliation": ""}
+    author = authors[0] or {}
+    return {
+        "name": title_report.clean_cell(author.get("name")),
+        "affiliation": title_report.clean_cell(author.get("affiliation")),
+    }
+
+
+def infer_country(affiliation: str | None) -> tuple[str, str, str]:
+    cleaned = title_report.clean_cell(affiliation)
+    if not cleaned:
+        return ("", "", "unresolved")
+
+    parts = [part.strip(" .") for part in cleaned.split(",") if part.strip(" .")]
+    if not parts:
+        return ("", "", "unresolved")
+
+    tail_lower = ", ".join(part.casefold() for part in parts[-2:])
+    if tail_lower in COUNTRY_ALIASES:
+        country, iso3 = COUNTRY_ALIASES[tail_lower]
+        return (country, iso3, "manual_alias")
+
+    last = parts[-1]
+    last_lower = last.casefold()
+    if last_lower in COUNTRY_ALIASES:
+        country, iso3 = COUNTRY_ALIASES[last_lower]
+        return (country, iso3, "manual_alias")
+
+    if last.upper() in US_SUBDIVISION_SUFFIXES:
+        return ("United States", "USA", "us_subdivision_suffix")
+
+    if last.upper() in CANADA_SUBDIVISION_SUFFIXES:
+        return ("Canada", "CAN", "canada_subdivision_suffix")
+
+    country = lookup_country(last)
+    if country:
+        return (country.name, country.alpha_3, "explicit_country_suffix")
+
+    return ("", "", "unresolved")
+
+
+def lookup_country(value: str):
+    try:
+        return pycountry.countries.lookup(value)
+    except LookupError:
+        return None
+
+
+def load_drug_metadata(path: Path) -> dict[str, DrugMetadata]:
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        metadata: dict[str, DrugMetadata] = {}
+        for row in connection.execute(
+            """
+            SELECT chembl_id, name, max_phase
+            FROM drugs
+            WHERE include_for_matching = 1
+            ORDER BY lower(name), chembl_id
+            """
+        ):
+            name = title_report.clean_cell(row["name"])
+            if not name:
+                continue
+            metadata[name.casefold()] = DrugMetadata(
+                chembl_id=row["chembl_id"] or "",
+                name=name,
+                max_phase=row["max_phase"] or "",
+            )
+        return metadata
+
+
+def latest_run_id(path: Path) -> int:
+    with sqlite3.connect(path) as connection:
+        row = connection.execute("SELECT max(run_id) FROM llm_runs").fetchone()
+        if not row or row[0] is None:
+            raise ValueError(f"No LLM runs found in {path}")
+        return int(row[0])
+
+
+def load_blocked_drug_keys(drug_db: Path, drug_blocklist: Path | None = None) -> set[str]:
+    keys: set[str] = set()
+    with sqlite3.connect(drug_db) as connection:
+        connection.row_factory = sqlite3.Row
+        for row in connection.execute(
+            """
+            SELECT name
+            FROM drugs
+            WHERE include_for_matching = 0
+            """
+        ):
+            add_blocked_key(keys, row["name"])
+        for row in connection.execute(
+            """
+            SELECT a.alias
+            FROM drug_aliases a
+            JOIN drugs d ON d.chembl_id = a.chembl_id
+            WHERE d.include_for_matching = 0
+               OR a.include_for_matching = 0
+            """
+        ):
+            add_blocked_key(keys, row["alias"])
+
+    if drug_blocklist is not None:
+        for key in vocab.load_drug_blocklist(drug_blocklist):
+            add_blocked_key(keys, key)
+    return keys
+
+
+def add_blocked_key(keys: set[str], value: str | None) -> None:
+    cleaned = title_report.clean_cell(value)
+    if cleaned:
+        keys.add(llm_report.normalize_drug_key(cleaned))
+
+
+def table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def load_llm_only_mentions(
+    path: Path,
+    run_id: int | None = None,
+    blocked_drug_keys: set[str] | None = None,
+) -> dict[str, list[LlmOnlyMention]]:
+    if run_id is None:
+        run_id = latest_run_id(path)
+    blocked_drug_keys = blocked_drug_keys or set()
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        mention_columns = table_columns(connection, "drug_mentions")
+        drug_type_expr = "drug_type" if "drug_type" in mention_columns else "'NA' AS drug_type"
+        mentions: dict[str, list[LlmOnlyMention]] = {}
+        for row in connection.execute(
+            f"""
+            SELECT presentation_id, normalized_name, confidence, reason, synonyms_json, {drug_type_expr}
+            FROM drug_mentions
+            WHERE run_id = ?
+              AND is_therapeutic_agent = 1
+              AND match_category = 'llm_only'
+            ORDER BY lower(normalized_name), normalized_name
+            """,
+            (run_id,),
+        ):
+            name = title_report.clean_cell(row["normalized_name"])
+            if not is_reportable_llm_only_drug(name, blocked_drug_keys):
+                continue
+            mentions.setdefault(str(row["presentation_id"] or ""), []).append(
+                LlmOnlyMention(
+                    presentation_id=str(row["presentation_id"] or ""),
+                    drug_name=name,
+                    synonyms=parse_synonyms_json(row["synonyms_json"]),
+                    confidence=row["confidence"] or "",
+                    reason=row["reason"] or "",
+                    drug_type=llm_report.clean_optional_label(row["drug_type"]),
+                )
+            )
+        return mentions
+
+
+def load_llm_drug_types(path: Path, run_id: int | None = None) -> dict[str, dict[str, str]]:
+    if run_id is None:
+        run_id = latest_run_id(path)
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        if "drug_type" not in table_columns(connection, "drug_mentions"):
+            return {}
+        drug_types: dict[str, dict[str, str]] = {}
+        for row in connection.execute(
+            """
+            SELECT presentation_id, normalized_name, drug_type
+            FROM drug_mentions
+            WHERE run_id = ?
+              AND is_therapeutic_agent = 1
+            ORDER BY lower(normalized_name), normalized_name
+            """,
+            (run_id,),
+        ):
+            presentation_id = str(row["presentation_id"] or "")
+            key = llm_report.normalize_drug_key(row["normalized_name"])
+            drug_type = llm_report.clean_optional_label(row["drug_type"])
+            if not presentation_id or not key or drug_type == "NA":
+                continue
+            drug_types.setdefault(presentation_id, {}).setdefault(key, drug_type)
+        return drug_types
+
+
+def load_target_cancers(path: Path, run_id: int | None = None) -> dict[str, str]:
+    if run_id is None:
+        run_id = latest_run_id(path)
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        if not table_columns(connection, "title_annotations"):
+            return {}
+        return {
+            str(row["presentation_id"] or ""): llm_report.clean_optional_label(row["target_cancer"])
+            for row in connection.execute(
+                """
+                SELECT presentation_id, target_cancer
+                FROM title_annotations
+                WHERE run_id = ?
+                """,
+                (run_id,),
+            )
+            if str(row["presentation_id"] or "")
+        }
+
+
+def parse_synonyms_json(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    return tuple(title_report.clean_cell(str(item)) for item in parsed if title_report.clean_cell(str(item)))
+
+
+def build_rows(
+    records: list[dict[str, Any]],
+    drug_entries: list[title_report.DrugEntry],
+    drug_metadata: dict[str, DrugMetadata],
+    llm_mentions: dict[str, list[LlmOnlyMention]],
+    blocked_drug_keys: set[str] | None = None,
+    llm_drug_types: dict[str, dict[str, str]] | None = None,
+    target_cancers: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    blocked_drug_keys = blocked_drug_keys or set()
+    llm_drug_types = llm_drug_types or {}
+    target_cancers = target_cancers or {}
+    patterns = title_report.compile_drug_patterns(drug_entries)
+    rows: list[dict[str, Any]] = []
+    for record in records:
+        presentation_id = str(record.get("presentation_id") or "")
+        author = first_author(record)
+        chembl_drugs = title_report.find_drugs(record.get("title_text") or "", patterns)
+        llm_only = [
+            mention
+            for mention in llm_mentions.get(presentation_id, [])
+            if is_reportable_llm_only_drug(mention.drug_name, blocked_drug_keys)
+        ]
+        all_llm_only_drugs = "; ".join(unique_names(mention.drug_name for mention in llm_only))
+        target_cancer = target_cancers.get(presentation_id, "NA")
+
+        for drug_name in chembl_drugs:
+            metadata = drug_metadata.get(drug_name.casefold())
+            if not metadata:
+                continue
+            tier = early_tier_for_phase(metadata.max_phase)
+            if not tier:
+                continue
+            rows.append(
+                make_row(
+                    record=record,
+                    author=author,
+                    drug_name=metadata.name,
+                    drug_source="chembl",
+                    tier=tier[0],
+                    reason=tier[1],
+                    chembl_id=metadata.chembl_id,
+                    chembl_max_phase=metadata.max_phase,
+                    drug_type=drug_type_for_name(presentation_id, metadata.name, llm_drug_types),
+                    target_cancer=target_cancer,
+                    llm_synonyms="",
+                    llm_confidence="",
+                    llm_reason="",
+                    all_chembl_drugs="; ".join(chembl_drugs),
+                    all_llm_only_drugs=all_llm_only_drugs,
+                )
+            )
+
+        for mention in llm_only:
+            rows.append(
+                make_row(
+                    record=record,
+                    author=author,
+                    drug_name=mention.drug_name,
+                    drug_source="llm_only",
+                    tier="not_in_chembl_llm_only",
+                    reason="Therapeutic title drug mention identified by LLM but not matched to ChEMBL vocabulary",
+                    chembl_id="",
+                    chembl_max_phase="",
+                    drug_type=mention.drug_type,
+                    target_cancer=target_cancer,
+                    llm_synonyms="; ".join(mention.synonyms),
+                    llm_confidence=mention.confidence,
+                    llm_reason=mention.reason,
+                    all_chembl_drugs="; ".join(chembl_drugs),
+                    all_llm_only_drugs=all_llm_only_drugs,
+                )
+            )
+
+    rows.sort(key=lambda row: (title_report.abstract_sort_key(row), row["drug_name"].casefold()))
+    return rows
+
+
+def drug_type_for_name(
+    presentation_id: str,
+    drug_name: str,
+    llm_drug_types: dict[str, dict[str, str]],
+) -> str:
+    return llm_drug_types.get(presentation_id, {}).get(llm_report.normalize_drug_key(drug_name), "NA")
+
+
+def is_reportable_llm_only_drug(name: str, blocked_drug_keys: set[str] | None = None) -> bool:
+    cleaned = title_report.clean_cell(name)
+    if not cleaned:
+        return False
+    if vocab.is_canonical_biology_target(cleaned):
+        return False
+    blocked_drug_keys = blocked_drug_keys or set()
+    return llm_report.normalize_drug_key(cleaned) not in blocked_drug_keys
+
+
+def unique_names(names: Iterable[str]) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        cleaned = title_report.clean_cell(name)
+        key = llm_report.normalize_drug_key(cleaned)
+        if cleaned and key not in seen:
+            seen.add(key)
+            found.append(cleaned)
+    return found
+
+
+def make_row(
+    *,
+    record: dict[str, Any],
+    author: dict[str, str],
+    drug_name: str,
+    drug_source: str,
+    tier: str,
+    reason: str,
+    chembl_id: str,
+    chembl_max_phase: str,
+    drug_type: str,
+    target_cancer: str,
+    llm_synonyms: str,
+    llm_confidence: str,
+    llm_reason: str,
+    all_chembl_drugs: str,
+    all_llm_only_drugs: str,
+) -> dict[str, Any]:
+    country, country_iso3, country_source = infer_country(author["affiliation"])
+    return {
+        "first_author_last_first": author_last_first(author["name"]),
+        "first_author": author["name"],
+        "first_author_affiliation": author["affiliation"],
+        "first_author_country": country,
+        "first_author_country_iso3": country_iso3,
+        "first_author_country_source": country_source,
+        "drug_name": drug_name,
+        "drug_source": drug_source,
+        "early_development_tier": tier,
+        "early_development_reason": reason,
+        "chembl_id": chembl_id,
+        "chembl_max_phase": chembl_max_phase,
+        "drug_type": drug_type or "NA",
+        "target_cancer": target_cancer or "NA",
+        "llm_synonyms": llm_synonyms,
+        "llm_confidence": llm_confidence,
+        "llm_reason": llm_reason,
+        "abstract_number": record.get("abstract_number") or "",
+        "title": record.get("title_text") or "",
+        "presentation_id": record.get("presentation_id") or "",
+        "asco_url": record.get("asco_url") or "",
+        "journal_citation": record.get("journal_citation") or "",
+        "all_chembl_drugs": all_chembl_drugs,
+        "all_llm_only_drugs": all_llm_only_drugs,
+    }
+
+
+def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+    except ImportError as exc:
+        raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Early drug authors"
+    sheet.append(REPORT_COLUMNS)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for row in rows:
+        sheet.append([row[column] for column in REPORT_COLUMNS])
+
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    widths = {
+        "A": 26,
+        "B": 26,
+        "C": 45,
+        "D": 22,
+        "E": 15,
+        "F": 25,
+        "G": 28,
+        "H": 15,
+        "I": 26,
+        "J": 55,
+        "K": 18,
+        "L": 14,
+        "M": 28,
+        "N": 26,
+        "O": 30,
+        "P": 16,
+        "Q": 55,
+        "R": 16,
+        "S": 80,
+        "T": 18,
+        "U": 45,
+        "V": 38,
+        "W": 45,
+        "X": 45,
+    }
+    for column, width in widths.items():
+        sheet.column_dimensions[column].width = width
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            alignment = copy.copy(cell.alignment)
+            alignment.wrap_text = True
+            alignment.vertical = "top"
+            cell.alignment = alignment
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook.save(path)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True, help="ASCO JSONL input file")
+    parser.add_argument("--drug-db", type=Path, required=True, help="Expanded ChEMBL SQLite drug vocabulary")
+    parser.add_argument("--llm-db", type=Path, required=True, help="LLM analysis SQLite database")
+    parser.add_argument("--run-id", type=int, help="LLM run_id to use; defaults to latest run")
+    parser.add_argument(
+        "--drug-blocklist",
+        type=Path,
+        default=vocab.DEFAULT_DRUG_BLOCKLIST,
+        help="TSV of whole compounds/names to suppress from ChEMBL and LLM-only matching",
+    )
+    parser.add_argument("--out", type=Path, required=True, help="Output .xlsx workbook path")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        records = title_report.read_jsonl(args.input)
+        drug_entries = title_report.load_drugs_from_sqlite(args.drug_db)
+        drug_metadata = load_drug_metadata(args.drug_db)
+        blocked_drug_keys = load_blocked_drug_keys(args.drug_db, args.drug_blocklist)
+        run_id = args.run_id or latest_run_id(args.llm_db)
+        llm_mentions = load_llm_only_mentions(args.llm_db, run_id, blocked_drug_keys)
+        llm_drug_types = load_llm_drug_types(args.llm_db, run_id)
+        target_cancers = load_target_cancers(args.llm_db, run_id)
+        rows = build_rows(
+            records,
+            drug_entries,
+            drug_metadata,
+            llm_mentions,
+            blocked_drug_keys,
+            llm_drug_types,
+            target_cancers,
+        )
+        write_xlsx(rows, args.out)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Wrote {len(rows)} early-development author rows to {args.out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

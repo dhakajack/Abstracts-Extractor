@@ -1,0 +1,306 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+import asco_early_author_report as early
+import asco_title_report as title_report
+
+
+class EarlyAuthorReportTest(unittest.TestCase):
+    def test_phase_tiers(self):
+        cases = {
+            "0.5": "definite_early_phase",
+            "1": "definite_early_phase",
+            "1.0": "definite_early_phase",
+            "2": "phase_2_or_mixed",
+            "2.0": "phase_2_or_mixed",
+            "-1": "phase_unknown_candidate",
+            "-1.0": "phase_unknown_candidate",
+            "": "phase_missing_preclinical",
+            None: "phase_missing_preclinical",
+        }
+        for value, tier in cases.items():
+            self.assertEqual(early.early_tier_for_phase(value)[0], tier)
+
+        self.assertIsNone(early.early_tier_for_phase("3"))
+        self.assertIsNone(early.early_tier_for_phase("4"))
+        self.assertIsNone(early.early_tier_for_phase("4.0"))
+
+    def test_author_last_first_formatting(self):
+        self.assertEqual(early.author_last_first("Nicole Metri"), "Metri, Nicole")
+        self.assertEqual(early.author_last_first("John Q. Public Jr."), "Public, John Q., Jr.")
+        self.assertEqual(early.author_last_first("Madonna"), "Madonna")
+        self.assertEqual(early.author_last_first("Garcia, Maria"), "Garcia, Maria")
+
+    def test_country_inference_from_author_affiliation(self):
+        cases = [
+            ("TILT Biotherapeutics Ltd., Helsinki, Finland", ("Finland", "FIN", "explicit_country_suffix")),
+            ("Nizam's Institute, Hyderabad, Telangana, India", ("India", "IND", "explicit_country_suffix")),
+            ("Royal Marsden Hospital, London, United Kingdom", ("United Kingdom", "GBR", "explicit_country_suffix")),
+            ("Seoul National University Hospital, Seoul, South Korea", ("South Korea", "KOR", "manual_alias")),
+            ("Allegheny Health Network, Pittsburgh, PA", ("United States", "USA", "us_subdivision_suffix")),
+            ("Cancer Center, San Juan, PR", ("United States", "USA", "us_subdivision_suffix")),
+            ("Princess Margaret Cancer Centre, Toronto, ON, Canada", ("Canada", "CAN", "explicit_country_suffix")),
+            ("Research Center, Yellowknife, NT", ("Canada", "CAN", "canada_subdivision_suffix")),
+            ("School of Pharmacy, The Chinese University of Hong Kong, Hong Kong, N/A, Hong Kong", ("Hong Kong", "HKG", "manual_alias")),
+            ("", ("", "", "unresolved")),
+            ("Cancer Center", ("", "", "unresolved")),
+        ]
+
+        for affiliation, expected in cases:
+            self.assertEqual(early.infer_country(affiliation), expected)
+
+    def test_latest_run_id_and_llm_only_loading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "llm.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE llm_runs (
+                        run_id INTEGER PRIMARY KEY,
+                        created_at TEXT,
+                        model TEXT,
+                        prompt_version TEXT,
+                        input_path TEXT,
+                        drug_db_path TEXT,
+                        batch_size INTEGER
+                    );
+                    CREATE TABLE drug_mentions (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        span_text TEXT,
+                        normalized_name TEXT,
+                        confidence TEXT,
+                        reason TEXT,
+                        is_therapeutic_agent INTEGER,
+                        chembl_matched INTEGER,
+                        match_category TEXT,
+                        synonyms_json TEXT
+                    );
+                    INSERT INTO llm_runs VALUES (1, '', '', '', '', '', 20);
+                    INSERT INTO llm_runs VALUES (2, '', '', '', '', '', 20);
+                    INSERT INTO drug_mentions VALUES (1, 'p1', 'OLD', 'OLD', 'low', 'old', 1, 0, 'llm_only', '[]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'ABC-123', 'ABC-123', 'high', 'specific code', 1, 0, 'llm_only', '["ALT-1"]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'IL-2', 'IL-2', 'high', 'biology target', 1, 0, 'llm_only', '[]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'PD-L1', 'PROGRAMMED CELL DEATH 1 LIGAND 1', 'high', 'biology target', 1, 0, 'llm_only', '[]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'class', 'PD-1 blockade', 'high', 'not included', 0, 0, 'llm_only', '[]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'drug', 'Known', 'high', 'not included', 1, 1, 'chembl_matched', '[]');
+                    """
+                )
+
+            self.assertEqual(early.latest_run_id(db_path), 2)
+            mentions = early.load_llm_only_mentions(db_path, blocked_drug_keys={"unfractionatedheparin"})
+
+        self.assertEqual(len(mentions["p1"]), 1)
+        self.assertEqual(mentions["p1"][0].drug_name, "ABC-123")
+        self.assertEqual(mentions["p1"][0].synonyms, ("ALT-1",))
+        self.assertEqual(mentions["p1"][0].drug_type, "NA")
+
+    def test_llm_context_loaders_read_drug_types_and_target_cancers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "llm.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE llm_runs (
+                        run_id INTEGER PRIMARY KEY,
+                        created_at TEXT,
+                        model TEXT,
+                        prompt_version TEXT,
+                        input_path TEXT,
+                        drug_db_path TEXT,
+                        batch_size INTEGER
+                    );
+                    CREATE TABLE drug_mentions (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        span_text TEXT,
+                        normalized_name TEXT,
+                        confidence TEXT,
+                        reason TEXT,
+                        is_therapeutic_agent INTEGER,
+                        chembl_matched INTEGER,
+                        match_category TEXT,
+                        synonyms_json TEXT,
+                        drug_type TEXT
+                    );
+                    CREATE TABLE title_annotations (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        target_cancer TEXT
+                    );
+                    INSERT INTO llm_runs VALUES (2, '', '', '', '', '', 20);
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'DrugA', 'DrugA', 'high', '', 1, 1, 'chembl_matched', '[]', 'monoclonal antibody');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'XYZ-001', 'XYZ-001', 'high', '', 1, 0, 'llm_only', '[]', 'VEGFR inhibitor');
+                    INSERT INTO title_annotations VALUES (2, 'p1', 'NSCLC');
+                    """
+                )
+
+            drug_types = early.load_llm_drug_types(db_path, 2)
+            target_cancers = early.load_target_cancers(db_path, 2)
+            mentions = early.load_llm_only_mentions(db_path, 2)
+
+        self.assertEqual(drug_types["p1"]["druga"], "monoclonal antibody")
+        self.assertEqual(drug_types["p1"]["xyz001"], "VEGFR inhibitor")
+        self.assertEqual(target_cancers["p1"], "NSCLC")
+        self.assertEqual(mentions["p1"][0].drug_type, "VEGFR inhibitor")
+
+    def test_build_rows_includes_qualifying_chembl_and_llm_only_drugs(self):
+        records = [
+            {
+                "presentation_id": "p1",
+                "abstract_number": "1072",
+                "title_text": "Phase 1 study of DrugA, DrugB, DrugC, DrugD, and XYZ-001.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+                "asco_url": "https://example.test/p1",
+                "journal_citation": "J Clin Oncol test",
+            }
+        ]
+        drug_entries = [
+            title_report.DrugEntry("DrugA", ()),
+            title_report.DrugEntry("DrugB", ()),
+            title_report.DrugEntry("DrugC", ()),
+            title_report.DrugEntry("DrugD", ()),
+        ]
+        metadata = {
+            "druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0"),
+            "drugb": early.DrugMetadata("CHEMBL_B", "DrugB", "2.0"),
+            "drugc": early.DrugMetadata("CHEMBL_C", "DrugC", "3.0"),
+            "drugd": early.DrugMetadata("CHEMBL_D", "DrugD", ""),
+        }
+        llm_mentions = {
+            "p1": [
+                early.LlmOnlyMention("p1", "XYZ-001", ("ALT-XYZ",), "high", "specific development code"),
+                early.LlmOnlyMention("p1", "IL-2", (), "high", "biology target"),
+                early.LlmOnlyMention("p1", "unfractionated heparin", (), "high", "supportive anticoagulant"),
+            ]
+        }
+        blocked = {"unfractionatedheparin"}
+
+        rows = early.build_rows(records, drug_entries, metadata, llm_mentions, blocked)
+
+        self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "DrugB", "DrugD", "XYZ-001"])
+        self.assertEqual([row["early_development_tier"] for row in rows], [
+            "definite_early_phase",
+            "phase_2_or_mixed",
+            "phase_missing_preclinical",
+            "not_in_chembl_llm_only",
+        ])
+        self.assertEqual(rows[-1]["llm_synonyms"], "ALT-XYZ")
+        self.assertEqual(rows[-1]["first_author_last_first"], "Author, First")
+        self.assertEqual(rows[-1]["first_author_country"], "")
+        self.assertEqual(rows[-1]["first_author_country_iso3"], "")
+        self.assertEqual(rows[-1]["first_author_country_source"], "unresolved")
+        self.assertEqual(rows[-1]["drug_type"], "NA")
+        self.assertEqual(rows[-1]["target_cancer"], "NA")
+
+    def test_build_rows_propagates_llm_drug_type_and_target_cancer(self):
+        records = [
+            {
+                "presentation_id": "p1x",
+                "abstract_number": "1072",
+                "title_text": "Phase 1 study of monoclonal antibody DrugA and VEGFR inhibitor XYZ-001 in NSCLC.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        drug_entries = [title_report.DrugEntry("DrugA", ())]
+        metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
+        llm_mentions = {
+            "p1x": [
+                early.LlmOnlyMention(
+                    "p1x",
+                    "XYZ-001",
+                    (),
+                    "high",
+                    "specific development code",
+                    drug_type="VEGFR inhibitor",
+                )
+            ]
+        }
+        llm_drug_types = {"p1x": {"druga": "monoclonal antibody", "xyz001": "VEGFR inhibitor"}}
+        target_cancers = {"p1x": "NSCLC"}
+
+        rows = early.build_rows(
+            records,
+            drug_entries,
+            metadata,
+            llm_mentions,
+            llm_drug_types=llm_drug_types,
+            target_cancers=target_cancers,
+        )
+
+        self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "XYZ-001"])
+        self.assertEqual([row["drug_type"] for row in rows], ["monoclonal antibody", "VEGFR inhibitor"])
+        self.assertEqual([row["target_cancer"] for row in rows], ["NSCLC", "NSCLC"])
+
+    def test_load_blocked_drug_keys_includes_database_and_tsv_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "drugs.sqlite"
+            blocklist_path = Path(directory) / "drug_blocklist.tsv"
+            blocklist_path.write_text(
+                "chembl_id\tname\tcategory\treason\n"
+                "\tUNFRACTIONATED HEPARIN\tnon-oncology supportive/other\tAnticoagulant\n"
+                "\tNAB-PACLITAXEL\testablished/non-target outreach drug\tManual review\n",
+                encoding="utf-8",
+            )
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE drugs (
+                        chembl_id TEXT PRIMARY KEY,
+                        name TEXT,
+                        include_for_matching INTEGER
+                    );
+                    CREATE TABLE drug_aliases (
+                        chembl_id TEXT,
+                        alias TEXT,
+                        include_for_matching INTEGER
+                    );
+                    INSERT INTO drugs VALUES ('CHEMBL1464', 'WARFARIN', 0);
+                    INSERT INTO drug_aliases VALUES ('CHEMBL1464', 'Choice', 1);
+                    INSERT INTO drugs VALUES ('CHEMBL1', 'RIBOCICLIB', 1);
+                    INSERT INTO drug_aliases VALUES ('CHEMBL1', 'unsafe alias', 0);
+                    """
+                )
+
+            blocked = early.load_blocked_drug_keys(db_path, blocklist_path)
+
+        self.assertIn("warfarin", blocked)
+        self.assertIn("choice", blocked)
+        self.assertIn("unsafealias", blocked)
+        self.assertIn("unfractionatedheparin", blocked)
+        self.assertIn("nabpaclitaxel", blocked)
+
+    def test_build_rows_suppresses_component_rows_inside_compound_drug_name(self):
+        records = [
+            {
+                "presentation_id": "p2",
+                "abstract_number": "1053",
+                "title_text": "Study of trastuzumab deruxtecan in breast cancer.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        drug_entries = [
+            title_report.DrugEntry("TRASTUZUMAB DERUXTECAN", ()),
+            title_report.DrugEntry("TRASTUZUMAB", ()),
+            title_report.DrugEntry("DERUXTECAN", ()),
+        ]
+        metadata = {
+            "trastuzumab deruxtecan": early.DrugMetadata("CHEMBL_FULL", "TRASTUZUMAB DERUXTECAN", "2.0"),
+            "trastuzumab": early.DrugMetadata("CHEMBL_TARGET", "TRASTUZUMAB", "4.0"),
+            "deruxtecan": early.DrugMetadata("CHEMBL_PAYLOAD", "DERUXTECAN", "1.0"),
+        }
+
+        rows = early.build_rows(records, drug_entries, metadata, {})
+
+        self.assertEqual([row["drug_name"] for row in rows], ["TRASTUZUMAB DERUXTECAN"])
+        self.assertEqual(rows[0]["all_chembl_drugs"], "TRASTUZUMAB DERUXTECAN")
+
+
+if __name__ == "__main__":
+    unittest.main()

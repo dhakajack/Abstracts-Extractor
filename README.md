@@ -31,6 +31,10 @@ The collector resumes from the JSONL output file. If the run is interrupted,
 run the same command again and already-written `presentation_id` values will be
 skipped.
 
+Long-running collection commands print progress to stderr, including page
+number, total hits when ASCO reports it, written/skipped counts, elapsed time,
+and an ETA when a target count is known.
+
 ## Outputs
 
 - `data/*.jsonl`: one rich record per abstract, including full abstract HTML,
@@ -44,6 +48,16 @@ skipped.
 Uncached ASCO requests wait `--delay + random(0, --jitter)` seconds. Defaults
 are `--delay 2` and `--jitter 1`. Search pages are paged deterministically, so
 there is no browser scrolling loop.
+
+Before scaling up, we checked the public guidance available on May 13, 2026.
+ASCO's terms of use do not publish a numeric rate limit, and their automated
+access language is restrictive, so the ASCO collector should stay deliberately
+slow unless written permission or clearer API guidance is obtained. ChEMBL's
+official web-service documentation explicitly supports paginated API retrieval,
+including bulk-style access to complete resources, but also does not publish a
+specific request-per-second limit. For ChEMBL, use the script defaults
+(`--delay 0.25 --jitter 0.25`) for uncached rebuilds; for ASCO, keep
+`--delay 2 --jitter 1`.
 
 The optional `--include-jco` mode attempts to fetch each `ascopubs.org/doi/...`
 page after a separate `--jco-delay` delay. In testing, ASCO GraphQL exposed the
@@ -64,8 +78,8 @@ Build a cancer-focused drug vocabulary from ChEMBL:
 .venv/bin/python tools/build_drug_vocabulary.py \
   --sqlite-out data/chembl_cancer.sqlite \
   --tsv-out resources/drugs_chembl_cancer.tsv \
-  --delay 0.5 \
-  --jitter 0.5
+  --delay 0.25 \
+  --jitter 0.25
 ```
 
 For a quick network smoke test, add `--limit 10`. The builder uses ChEMBL drug
@@ -73,7 +87,9 @@ indications, applies cancer/EFO/MeSH label matching, fetches molecule synonyms,
 fetches mechanisms and molecular targets for selected cancer drugs, and writes
 a SQLite database that can be used directly by the title report. If `--tsv-out`
 is supplied, it also writes a human-readable TSV export. Raw API responses are
-cached under `data/raw/chembl`.
+cached under `data/raw/chembl`. The builder reports each long stage to stderr:
+OLS/EFO term lookup, indication scanning, molecule fetching, and
+mechanism/target fetching, with elapsed time and ETA where the total is known.
 
 Collect a small sample of 2026 ASCO Annual Meeting title records:
 
@@ -142,6 +158,12 @@ mention as either `chembl_matched` or `llm_only` by comparing against local
 ChEMBL preferred names and aliases. `llm_only` means absent from the current
 matcher, not necessarily new or investigational.
 
+The same LLM pass also extracts title-supported `drug_type` values for each
+named drug and a title-level `target_cancer`. These are conservative, literal
+title extractions: the tool uses `NA` when the title does not state the drug
+type or any cancer/disease mention, and it does not infer drug type from
+suffixes such as `-mab` or `-nib`.
+
 The LLM prompt and post-processing intentionally exclude classes, modalities,
 and mechanisms such as `CDK4/6 inhibitors`, `PD-1 blockade`, `CAR T-cell
 therapy`, `antibody-drug conjugates`, `aromatase inhibitor`, chemotherapy, and
@@ -157,7 +179,7 @@ candidates:
 
 ```bash
 sqlite3 data/asco_title_llm.sqlite \
-  "select presentation_id, normalized_name, confidence, reason
+  "select presentation_id, normalized_name, drug_type, confidence, reason
    from drug_mentions
    where match_category = 'llm_only'
      and is_therapeutic_agent = 1
@@ -219,3 +241,100 @@ sqlite3 data/chembl_cancer.sqlite \
    where include_for_matching = 0
    order by lower(name);"
 ```
+
+### Early-Development First-Author Report
+
+For outreach-style review, build a separate expanded ChEMBL database that keeps
+cancer-related records even when phase metadata is unknown or missing:
+
+```bash
+.venv/bin/python tools/build_drug_vocabulary.py \
+  --sqlite-out data/chembl_cancer_all_phases.sqlite \
+  --tsv-out resources/drugs_chembl_cancer_all_phases.tsv \
+  --include-all-phases \
+  --delay 0.25 \
+  --jitter 0.25
+```
+
+Then generate an Excel workbook with one row per first author and qualifying
+drug:
+
+```bash
+.venv/bin/python tools/asco_early_author_report.py \
+  --input data/asco_2026_annual_all.jsonl \
+  --drug-db data/chembl_cancer_all_phases.sqlite \
+  --llm-db data/asco_title_llm_2026_annual.sqlite \
+  --out data/asco_2026_annual_early_drug_authors.xlsx
+```
+
+The report includes ChEMBL-matched title drugs with `max_phase <= 1`, phase 2
+or mixed phase 2 records, unknown phase (`-1`), missing/preclinical phase, and
+therapeutic `llm_only` title mentions. These are labeled separately in
+`early_development_tier` so the workbook can be filtered before outreach.
+
+The ASCO collector is resumable from the JSONL output file, and the LLM title
+analysis is resumable with `--resume` through cached raw OpenAI responses. The
+LLM tool prints batch progress, cache/OpenAI source, and cumulative mention
+counts during long runs, plus elapsed time and ETA by batch.
+
+### Citeline Investigator Email Backup Workflow
+
+If Citeline cannot provide bulk investigator matching or API access, use the
+supervised Playwright assistant to build a SiteTrove investigator query from
+the early-author workbook. Install the browser dependency once:
+
+```bash
+.venv/bin/python -m playwright install chromium
+```
+
+Before hardening Citeline UI selectors, capture the live workflow with
+Playwright codegen from an authenticated browser session:
+
+```bash
+.venv/bin/python -m playwright codegen https://clinicalintelligence.citeline.com/investigators/results
+```
+
+In the codegen browser, log in, add `TA/Disease/Patient Segment = Oncology`,
+add two or three `Investigator All Names` terms, and stop before export. Do
+not save or share credentials, cookies, tokens, or sensitive account details.
+The assistant currently uses role/name selectors captured from this workflow;
+rerun codegen if Citeline changes the UI.
+
+First, smoke-test the extracted search names without opening Citeline:
+
+```bash
+.venv/bin/python tools/citeline_query_builder.py \
+  --early-report data/asco_2026_annual_early_drug_authors_v5.xlsx \
+  --names-out data/citeline/asco_2026_early_author_search_names.tsv \
+  --dry-run
+```
+
+Then run the supervised browser assistant. It opens a persistent local Chromium
+profile, lets you log in interactively, attempts to add
+`TA/Disease/Patient Segment = Oncology`, adds full first-author names to
+`Investigator All Names`, and stops before export. The launched Chromium
+browser uses `--disable-gpu` to avoid graphics instability on WSL/Linux setups
+where hardware acceleration is unreliable:
+
+```bash
+.venv/bin/python tools/citeline_query_builder.py \
+  --early-report data/asco_2026_annual_early_drug_authors_v5.xlsx \
+  --profile-dir data/citeline/playwright_profile \
+  --names-out data/citeline/asco_2026_early_author_search_names.tsv
+```
+
+Use Citeline's native Export workflow and select all columns. Save the export
+under `data/citeline/`, then merge only perfect unique name matches back into
+the ASCO workbook:
+
+```bash
+.venv/bin/python tools/citeline_merge_emails.py \
+  --early-report data/asco_2026_annual_early_drug_authors_v5.xlsx \
+  --citeline-export data/citeline/sitetrove_investigator_export_v5.xlsx \
+  --out data/asco_2026_annual_early_drug_authors_v5_with_citeline_emails.xlsx
+```
+
+The merge adds audit columns including `citeline_match_status`,
+`citeline_candidate_count`, and candidate names/organizations. Email addresses
+are filled only for one exact normalized name match with an email; no-match,
+multiple-match, and matched-without-email rows are left for manual review.

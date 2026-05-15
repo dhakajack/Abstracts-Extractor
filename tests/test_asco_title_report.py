@@ -24,6 +24,45 @@ class TitleReportTest(unittest.TestCase):
 
         self.assertEqual(report.find_drugs(title, patterns), ["galunisertib", "enzalutamide"])
 
+    def test_compound_drug_match_suppresses_overlapping_component_names(self):
+        entries = [
+            report.DrugEntry("TRASTUZUMAB DERUXTECAN", ()),
+            report.DrugEntry("TRASTUZUMAB", ()),
+            report.DrugEntry("DERUXTECAN", ()),
+        ]
+        patterns = report.compile_drug_patterns(entries)
+
+        self.assertEqual(
+            report.find_drugs("Updated results for trastuzumab deruxtecan in breast cancer.", patterns),
+            ["TRASTUZUMAB DERUXTECAN"],
+        )
+
+    def test_compound_drug_match_keeps_separate_component_mentions(self):
+        entries = [
+            report.DrugEntry("TRASTUZUMAB DERUXTECAN", ()),
+            report.DrugEntry("TRASTUZUMAB", ()),
+            report.DrugEntry("DERUXTECAN", ()),
+        ]
+        patterns = report.compile_drug_patterns(entries)
+
+        self.assertEqual(
+            report.find_drugs("Trastuzumab deruxtecan versus trastuzumab maintenance.", patterns),
+            ["TRASTUZUMAB DERUXTECAN", "TRASTUZUMAB"],
+        )
+
+    def test_other_adc_component_names_are_suppressed_inside_compound(self):
+        entries = [
+            report.DrugEntry("PUXITATUG SAMROTECAN", ()),
+            report.DrugEntry("PUXITATUG", ()),
+            report.DrugEntry("SAMROTECAN", ()),
+        ]
+        patterns = report.compile_drug_patterns(entries)
+
+        self.assertEqual(
+            report.find_drugs("Safety of puxitatug samrotecan in biliary tract cancer.", patterns),
+            ["PUXITATUG SAMROTECAN"],
+        )
+
     def test_rows_sort_by_numeric_abstract_number_and_split_authors(self):
         records = [
             {
@@ -122,6 +161,9 @@ class TitleReportTest(unittest.TestCase):
 
         self.assertEqual(sqlite_args.drug_db, Path("drugs.sqlite"))
         self.assertEqual(tsv_args.drugs, Path("drugs.tsv"))
+
+    def test_clean_cell_removes_excel_illegal_control_characters(self):
+        self.assertEqual(report.clean_cell("ALK mutation\x00efpositive"), "ALK mutationefpositive")
 
 
 if __name__ == "__main__":

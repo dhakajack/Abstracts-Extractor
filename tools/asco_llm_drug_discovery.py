@@ -19,17 +19,31 @@ from typing import Any, Iterable
 import asco_title_report as title_report
 
 
-PROMPT_VERSION = "asco-title-drug-discovery-v2-specific-drugs"
+PROMPT_VERSION = "asco-title-drug-discovery-v5-cancer-mention"
 DEFAULT_MODEL = "gpt-5-mini"
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    minutes, sec = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{sec:02d}s"
+    if minutes:
+        return f"{minutes}m{sec:02d}s"
+    return f"{sec}s"
+
 
 REPORT_COLUMNS = [
     "abstract_number",
     "title",
+    "target_cancer",
     "first_author",
     "other_authors",
     "chembl_drugs",
     "llm_only_drug_candidates",
     "llm_drug_synonyms",
+    "llm_drug_types",
     "all_llm_drug_mentions",
     "presentation_id",
     "asco_url",
@@ -60,6 +74,13 @@ class LlmMention:
     chembl_matched: bool
     match_category: str
     synonyms: tuple[str, ...] = ()
+    drug_type: str = "NA"
+
+
+@dataclass(frozen=True)
+class TitleAnnotation:
+    presentation_id: str
+    target_cancer: str = "NA"
 
 
 def normalize_drug_key(value: str | None) -> str:
@@ -142,6 +163,41 @@ SPECIFIC_DRUG_SUFFIXES = (
     "alfa",
 )
 
+TARGET_CANCER_MODIFIER = (
+    r"(?:advanced|metastatic|recurrent|relapsed|refractory|unresectable|"
+    r"locally\s+advanced|platinum[-\u2010-\u2015]resistant|platinum[-\u2010-\u2015]sensitive|"
+    r"castration[-\u2010-\u2015]resistant|hormone[-\u2010-\u2015]sensitive|"
+    r"EGFR[-\u2010-\u2015]mutant|ALK[-\u2010-\u2015]positive|ROS1[-\u2010-\u2015]positive|"
+    r"HER2[-\u2010-\u2015]positive|HER2[-\u2010-\u2015]negative|triple[-\u2010-\u2015]negative)"
+)
+TARGET_CANCER_ABBREVIATION_RE = re.compile(
+    rf"\b(?:{TARGET_CANCER_MODIFIER}\s+){{0,3}}"
+    r"(?:NSCLC|SCLC|HCC|CRC|TNBC|GIST|MDS|AML|CLL|CML|ALL|DLBCL|RCC|BTC)\b",
+    re.IGNORECASE,
+)
+TARGET_CANCER_PHRASE_RE = re.compile(
+    r"\b(?:[A-Za-z0-9]+(?:[-\u2010-\u2015/][A-Za-z0-9]+)?\s+){0,4}"
+    r"(?:cancer|carcinoma|sarcoma|lymphoma|leukemia|leukaemia|melanoma|myeloma|glioma|glioblastoma|"
+    r"mesothelioma|neoplasms?|adenocarcinoma|tumou?rs?)\b",
+    re.IGNORECASE,
+)
+BIOMARKER_PREFIX_RE = re.compile(
+    r"^(?:HR|HER2|ER|PR|PD-L1|PD-L1|TMB|MSI|MMR)[A-Za-z0-9+\-/\u2212\u2010-\u2015]*\s+",
+    re.IGNORECASE,
+)
+TARGET_CANCER_CONTEXT_PREFIX_RE = re.compile(
+    r"^(?:patients?|pts|people|adults?|children|survivors?)\s+(?:with|in|having)\s+",
+    re.IGNORECASE,
+)
+TARGET_CANCER_LEADING_PREPOSITION_RE = re.compile(
+    r"^(?:in|with|for|of|among)\s+",
+    re.IGNORECASE,
+)
+TARGET_CANCER_TRAILING_CONTEXT_RE = re.compile(
+    r"^.+\s+(?:in|with|among)\s+(.+)$",
+    re.IGNORECASE,
+)
+
 
 def chembl_term_keys(entries: Iterable[title_report.DrugEntry]) -> set[str]:
     keys: set[str] = set()
@@ -202,6 +258,11 @@ def clean_synonyms(values: Any, primary_name: str) -> tuple[str, ...]:
         seen.add(key)
         found.append(synonym)
     return tuple(found)
+
+
+def clean_optional_label(value: Any) -> str:
+    cleaned = title_report.clean_cell(value)
+    return cleaned if cleaned else "NA"
 
 
 def is_trivial_abbreviation(synonym: str, primary_name: str) -> bool:
@@ -273,20 +334,30 @@ def response_schema() -> dict[str, Any]:
             "span_text": {"type": "string"},
             "normalized_name": {"type": "string"},
             "synonyms": {"type": "array", "items": {"type": "string"}},
+            "drug_type": {"type": "string"},
             "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
             "reason": {"type": "string"},
             "is_therapeutic_agent": {"type": "boolean"},
         },
-        "required": ["span_text", "normalized_name", "synonyms", "confidence", "reason", "is_therapeutic_agent"],
+        "required": [
+            "span_text",
+            "normalized_name",
+            "synonyms",
+            "drug_type",
+            "confidence",
+            "reason",
+            "is_therapeutic_agent",
+        ],
     }
     title_schema = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
             "presentation_id": {"type": "string"},
+            "target_cancer": {"type": "string"},
             "mentions": {"type": "array", "items": mention_schema},
         },
-        "required": ["presentation_id", "mentions"],
+        "required": ["presentation_id", "target_cancer", "mentions"],
     }
     return {
         "type": "object",
@@ -309,6 +380,13 @@ def system_prompt() -> str:
         "CAR T-cell therapy, antibody-drug conjugates, aromatase inhibitor, chemotherapy, and radiotherapy. Exclude "
         "regimen acronyms such as GEMOX, FOLFOX, FOLFIRI, FOLFIRINOX, mFOLFIRINOX, CAPOX, and XELOX; extract the "
         "individual drug names only when they appear explicitly. "
+        "For each returned drug mention, also extract drug_type only when the title explicitly states a type, modality, "
+        "or mechanism tied to that specific named drug, such as monoclonal antibody, VEGFR-receptor inhibitor, ADC, "
+        "radioligand, or CAR T-cell product. Do not infer drug_type from suffixes such as -mab, -nib, or -mib, and do "
+        "not use outside knowledge. Use 'NA' when the title does not explicitly state the type for that drug. "
+        "For each title, extract target_cancer as any explicit cancer or disease mention in the title, regardless of "
+        "whether the title describes a clinical study, biomarker analysis, subgroup analysis, or other abstract type. "
+        "Preserve literal title text and abbreviations such as NSCLC. Use 'NA' only if no cancer type is stated. "
         "If a specific drug is immediately followed by parenthetical alternative names, return those alternatives in "
         "synonyms only when they look like codes, brand names, INNs, or alternate drug names. Split obvious delimiters "
         "such as slash, comma, semicolon, or 'or'. Do not include mere abbreviations of a single drug name as synonyms, "
@@ -332,6 +410,8 @@ def user_prompt(batch: list[TitleInput]) -> str:
         "Extract all specific named drug mentions from these ASCO abstract titles. "
         "Include known drugs even if they are already listed in chembl_drugs_already_found; "
         "the calling code will subtract those later. Use the exact title text for span_text. "
+        "For each mention, set drug_type to a title-supported drug type or 'NA'. For each title, set target_cancer to "
+        "any literal cancer/disease text present in the title, or 'NA' only if no cancer type is stated. "
         "Return no mention for class-only or modality-only language. If a title says only a class such as "
         "'CDK4/6 inhibitors' or 'CAR T-cell therapy', return an empty mentions list for that phrase. "
         "When a drug has parenthetical alternatives, keep the primary drug in normalized_name and put valid "
@@ -381,6 +461,7 @@ def parse_llm_response(
     chembl_keys: set[str],
 ) -> list[LlmMention]:
     expected_ids = {item.presentation_id for item in batch}
+    titles_by_id = {item.presentation_id: item.title for item in batch}
     mentions: list[LlmMention] = []
     seen: set[tuple[str, str, str]] = set()
 
@@ -396,6 +477,12 @@ def parse_llm_response(
                 continue
             if is_therapeutic_agent and (
                 is_generic_class_or_modality(normalized_name) or is_generic_class_or_modality(span_text)
+            ):
+                continue
+            if is_therapeutic_agent and is_leading_colon_study_name(
+                titles_by_id.get(presentation_id, ""),
+                span_text,
+                normalized_name,
             ):
                 continue
             key = normalize_drug_key(normalized_name) or normalize_drug_key(span_text)
@@ -419,9 +506,77 @@ def parse_llm_response(
                     chembl_matched=chembl_matched,
                     match_category=match_category,
                     synonyms=synonyms,
+                    drug_type=clean_optional_label(raw.get("drug_type")),
                 )
             )
     return mentions
+
+
+def parse_title_annotations(payload: dict[str, Any], batch: list[TitleInput]) -> dict[str, TitleAnnotation]:
+    expected_ids = {item.presentation_id for item in batch}
+    titles_by_id = {item.presentation_id: item.title for item in batch}
+    annotations: dict[str, TitleAnnotation] = {
+        item.presentation_id: TitleAnnotation(item.presentation_id, target_cancer_from_title(item.title)) for item in batch
+    }
+    for title_result in payload.get("titles") or []:
+        presentation_id = str(title_result.get("presentation_id") or "")
+        if presentation_id not in expected_ids:
+            continue
+        target_cancer = clean_optional_label(title_result.get("target_cancer"))
+        if target_cancer == "NA":
+            target_cancer = target_cancer_from_title(titles_by_id.get(presentation_id, ""))
+        annotations[presentation_id] = TitleAnnotation(
+            presentation_id=presentation_id,
+            target_cancer=target_cancer,
+        )
+    return annotations
+
+
+def target_cancer_from_title(title: str) -> str:
+    title = title_report.clean_cell(title)
+    if not title:
+        return "NA"
+    abbreviation_match = TARGET_CANCER_ABBREVIATION_RE.search(title)
+    if abbreviation_match:
+        return clean_target_cancer_phrase(abbreviation_match.group(0))
+    phrase_match = TARGET_CANCER_PHRASE_RE.search(title)
+    if phrase_match:
+        return clean_target_cancer_phrase(phrase_match.group(0))
+    return "NA"
+
+
+def clean_target_cancer_phrase(value: str) -> str:
+    phrase = title_report.clean_cell(value).strip(" .,:;()[]")
+    while True:
+        updated = TARGET_CANCER_CONTEXT_PREFIX_RE.sub("", phrase).strip()
+        updated = TARGET_CANCER_TRAILING_CONTEXT_RE.sub(r"\1", updated).strip()
+        updated = TARGET_CANCER_LEADING_PREPOSITION_RE.sub("", updated).strip()
+        updated = BIOMARKER_PREFIX_RE.sub("", updated).strip()
+        if updated == phrase:
+            break
+        phrase = updated
+    return phrase or "NA"
+
+
+def is_leading_colon_study_name(title: str, span_text: str, normalized_name: str) -> bool:
+    prefix = leading_colon_prefix(title)
+    if not prefix:
+        return False
+    prefix_key = normalize_drug_key(prefix)
+    return prefix_key in {normalize_drug_key(span_text), normalize_drug_key(normalized_name)}
+
+
+def leading_colon_prefix(title: str) -> str:
+    stripped = title_report.clean_cell(title)
+    if not stripped:
+        return ""
+    prefix, separator, _rest = stripped.partition(":")
+    if not separator:
+        return ""
+    prefix = title_report.clean_cell(prefix)
+    if not prefix or len(prefix) > 80:
+        return ""
+    return prefix
 
 
 def create_schema(connection: sqlite3.Connection) -> None:
@@ -458,12 +613,21 @@ def create_schema(connection: sqlite3.Connection) -> None:
             is_therapeutic_agent INTEGER NOT NULL,
             chembl_matched INTEGER NOT NULL,
             match_category TEXT NOT NULL,
+            drug_type TEXT NOT NULL DEFAULT 'NA',
             synonyms_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY (run_id, presentation_id, normalized_name, span_text, match_category)
+        );
+
+        CREATE TABLE IF NOT EXISTS title_annotations (
+            run_id INTEGER NOT NULL,
+            presentation_id TEXT NOT NULL,
+            target_cancer TEXT NOT NULL DEFAULT 'NA',
+            PRIMARY KEY (run_id, presentation_id)
         );
         """
     )
     ensure_column(connection, "drug_mentions", "synonyms_json", "TEXT NOT NULL DEFAULT '[]'")
+    ensure_column(connection, "drug_mentions", "drug_type", "TEXT NOT NULL DEFAULT 'NA'")
 
 
 def ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -517,8 +681,8 @@ def write_mentions(connection: sqlite3.Connection, run_id: int, mentions: Iterab
         """
         INSERT OR REPLACE INTO drug_mentions
             (run_id, presentation_id, span_text, normalized_name, confidence, reason,
-             is_therapeutic_agent, chembl_matched, match_category, synonyms_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             is_therapeutic_agent, chembl_matched, match_category, drug_type, synonyms_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
@@ -531,11 +695,45 @@ def write_mentions(connection: sqlite3.Connection, run_id: int, mentions: Iterab
                 int(mention.is_therapeutic_agent),
                 int(mention.chembl_matched),
                 mention.match_category,
+                mention.drug_type or "NA",
                 json.dumps(list(mention.synonyms), ensure_ascii=False),
             )
             for mention in mentions
         ],
     )
+
+
+def write_title_annotations(
+    connection: sqlite3.Connection,
+    run_id: int,
+    annotations: Iterable[TitleAnnotation],
+) -> None:
+    connection.executemany(
+        """
+        INSERT OR REPLACE INTO title_annotations (run_id, presentation_id, target_cancer)
+        VALUES (?, ?, ?)
+        """,
+        [(run_id, item.presentation_id, item.target_cancer or "NA") for item in annotations],
+    )
+
+
+def load_title_annotations(connection: sqlite3.Connection, run_id: int) -> dict[str, TitleAnnotation]:
+    try:
+        rows = connection.execute(
+            """
+            SELECT presentation_id, target_cancer
+            FROM title_annotations
+            WHERE run_id = ?
+            """,
+            (run_id,),
+        )
+    except sqlite3.OperationalError:
+        return {}
+    return {
+        str(row[0] or ""): TitleAnnotation(str(row[0] or ""), clean_optional_label(row[1]))
+        for row in rows
+        if str(row[0] or "")
+    }
 
 
 def load_or_fetch_batch(
@@ -557,7 +755,12 @@ def load_or_fetch_batch(
     return payload
 
 
-def build_rows(titles: list[TitleInput], mentions: list[LlmMention]) -> list[dict[str, Any]]:
+def build_rows(
+    titles: list[TitleInput],
+    mentions: list[LlmMention],
+    annotations: dict[str, TitleAnnotation] | None = None,
+) -> list[dict[str, Any]]:
+    annotations = annotations or {}
     by_presentation: dict[str, list[LlmMention]] = {}
     for mention in mentions:
         if not mention.is_therapeutic_agent:
@@ -570,15 +773,19 @@ def build_rows(titles: list[TitleInput], mentions: list[LlmMention]) -> list[dic
         llm_only = unique_display_names(item.normalized_name for item in title_mentions if not item.chembl_matched)
         all_llm = unique_display_names(item.normalized_name for item in title_mentions)
         synonym_display = format_synonyms(title_mentions)
+        drug_type_display = format_drug_types(title_mentions)
+        target_cancer = annotations.get(title.presentation_id, TitleAnnotation(title.presentation_id)).target_cancer
         rows.append(
             {
                 "abstract_number": title.abstract_number,
                 "title": title.title,
+                "target_cancer": target_cancer,
                 "first_author": title.first_author,
                 "other_authors": title.other_authors,
                 "chembl_drugs": "; ".join(title.chembl_drugs),
                 "llm_only_drug_candidates": "; ".join(llm_only),
                 "llm_drug_synonyms": synonym_display,
+                "llm_drug_types": drug_type_display,
                 "all_llm_drug_mentions": "; ".join(all_llm),
                 "presentation_id": title.presentation_id,
                 "asco_url": title.asco_url,
@@ -616,6 +823,21 @@ def format_synonyms(mentions: Iterable[LlmMention]) -> str:
     return " | ".join(parts)
 
 
+def format_drug_types(mentions: Iterable[LlmMention]) -> str:
+    parts: list[str] = []
+    seen: set[str] = set()
+    for mention in mentions:
+        drug_type = clean_optional_label(mention.drug_type)
+        if drug_type == "NA":
+            continue
+        key = normalize_drug_key(mention.normalized_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(f"{mention.normalized_name}: {drug_type}")
+    return " | ".join(parts)
+
+
 def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     try:
         from openpyxl import Workbook
@@ -637,15 +859,17 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     widths = {
         "A": 16,
         "B": 80,
-        "C": 28,
-        "D": 60,
-        "E": 35,
+        "C": 26,
+        "D": 28,
+        "E": 60,
         "F": 35,
-        "G": 45,
+        "G": 35,
         "H": 45,
-        "I": 18,
+        "I": 45,
         "J": 45,
-        "K": 38,
+        "K": 18,
+        "L": 45,
+        "M": 38,
     }
     for column, width in widths.items():
         sheet.column_dimensions[column].width = width
@@ -667,23 +891,49 @@ def run(args: argparse.Namespace) -> tuple[int, int]:
     patterns = title_report.compile_drug_patterns(drug_entries)
     titles = build_title_inputs(records, patterns, args.limit)
     all_mentions: list[LlmMention] = []
+    start_time = time.monotonic()
 
     args.analysis_db.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(args.analysis_db) as connection:
         create_schema(connection)
         run_id = start_run(connection, args)
-        for batch in batched(titles, args.batch_size):
+        batches = list(batched(titles, args.batch_size))
+        print(
+            f"Starting LLM title analysis: {len(titles)} titles, {len(batches)} batches, "
+            f"model={args.model}, resume={'on' if args.resume else 'off'}",
+            file=sys.stderr,
+        )
+        for batch_number, batch in enumerate(batches, start=1):
             cache_key = batch_cache_key(batch, args.model)
             cache_path = args.cache_dir / f"{cache_key}.json"
+            cache_hit = args.resume and cache_path.exists()
+            elapsed = time.monotonic() - start_time
+            eta = ""
+            if batch_number > 1:
+                remaining = (elapsed / (batch_number - 1)) * (len(batches) - batch_number + 1)
+                eta = f", eta {format_duration(remaining)}"
+            print(
+                f"Batch {batch_number}/{len(batches)}: {len(batch)} titles "
+                f"({'cache' if cache_hit else 'OpenAI'}), elapsed {format_duration(elapsed)}{eta}",
+                file=sys.stderr,
+            )
             payload = load_or_fetch_batch(batch, args, cache_path)
             mentions = parse_llm_response(payload, batch, chembl_keys)
+            annotations = parse_title_annotations(payload, batch)
             write_batch_status(connection, run_id, cache_key, args.model, "ok", len(batch), cache_path)
             write_mentions(connection, run_id, mentions)
+            write_title_annotations(connection, run_id, annotations.values())
             connection.commit()
             all_mentions.extend(mentions)
+            print(
+                f"  stored {len(mentions)} mentions this batch; {len(all_mentions)} cumulative",
+                file=sys.stderr,
+            )
 
     if args.out:
-        rows = build_rows(titles, all_mentions)
+        with sqlite3.connect(args.analysis_db) as connection:
+            annotations = load_title_annotations(connection, run_id)
+        rows = build_rows(titles, all_mentions, annotations)
         write_xlsx(rows, args.out)
     return len(titles), len(all_mentions)
 

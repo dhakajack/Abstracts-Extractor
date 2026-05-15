@@ -1,0 +1,11 @@
+TODO
+
+- Early in the pipeline, filter out titles that contain "phase 3".
+- For tumor indications, add a post-processing tweak to normalize "solid tumor" to "solid tumors".
+- For a given title, suppress listings for both a drug and its synonym.
+- Suppress drug name bortezomib.
+- Add biology block for "toll-like receptor #" terms.
+- Suppress drug name BCG.
+- Add biology block for LYMPHOCYTE ACTIVATION GENE 3 PROTEIN.
+- Consider allowing the LLM to look up drug type when drug type is not known from the title.
+- Have the LLM flag whether the topic is interventional versus diagnostic, prophylactic, prevention, symptom/toxicity mitigation, or supportive care (for example appetite or mood).

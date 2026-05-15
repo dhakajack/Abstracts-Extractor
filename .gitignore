@@ -21,6 +21,7 @@ data/*.csv
 data/*.xlsx
 data/*.sqlite
 data/raw/
+data/citeline/
 
 # Local example/reference documents
 CitelineDrugs/

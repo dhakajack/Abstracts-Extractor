@@ -86,6 +86,33 @@ class BuildDrugVocabularyTest(unittest.TestCase):
         egf = next(alias for alias in aliases if alias.alias == "Epidermal growth factor")
         self.assertEqual(egf.exclusion_reason, "biology phrase alias")
 
+    def test_biology_target_aliases_are_stored_but_excluded(self):
+        aliases = vocab.clean_aliases(
+            [
+                vocab.AliasRecord(alias="Interleukin-2", syn_type="OTHER"),
+                vocab.AliasRecord(alias="IL-2a", syn_type="RESEARCH_CODE"),
+                vocab.AliasRecord(alias="NY-ESO-1", syn_type="OTHER"),
+                vocab.AliasRecord(alias="toll-like receptor 9", syn_type="OTHER"),
+                vocab.AliasRecord(alias="tumor-infiltrating lymphocyte", syn_type="OTHER"),
+                vocab.AliasRecord(alias="ALDESLEUKIN", syn_type="INN"),
+                vocab.AliasRecord(alias="IL-13-PE38", syn_type="RESEARCH_CODE"),
+            ],
+            canonical_name="example",
+            common_word_zipf_cutoff=3.5,
+        )
+
+        included = [alias.alias for alias in aliases if alias.include_for_matching]
+        self.assertEqual(included, ["ALDESLEUKIN", "IL-13-PE38"])
+        for alias in aliases:
+            if alias.alias in {
+                "Interleukin-2",
+                "IL-2a",
+                "NY-ESO-1",
+                "toll-like receptor 9",
+                "tumor-infiltrating lymphocyte",
+            }:
+                self.assertEqual(alias.exclusion_reason, "biology target alias")
+
     def test_build_row_prefers_pref_name_and_extracts_synonyms(self):
         row = vocab.build_vocabulary_row(
             "CHEMBL3137309",
@@ -124,6 +151,45 @@ class BuildDrugVocabularyTest(unittest.TestCase):
         self.assertFalse(row.include_for_matching)
         self.assertEqual(row.exclusion_reason, "non-oncology supportive/other; anticoagulant")
         self.assertEqual(row.matching_aliases, [])
+
+    def test_canonical_biology_targets_are_unmatchable(self):
+        examples = [
+            "PROGRAMMED CELL DEATH 1 LIGAND 1",
+            "PROGRAMMED DEATH LIGAND 1",
+            "INTERLEUKIN-12 HUMAN RECOMBINANT",
+            "IL-16",
+            "IL-2a",
+            "NY-ESO-1",
+            "TOLL-LIKE RECEPTOR 9",
+            "TOLL LIKE RECEPTOR 7",
+            "TUMOR-INFILTRATING LYMPHOCYTE",
+            "TUMOR INFILTRATING LYMPHOCYTE",
+        ]
+
+        for name in examples:
+            with self.subTest(name=name):
+                row = vocab.build_vocabulary_row(
+                    "CHEMBL_TARGET",
+                    {"pref_name": name, "max_phase": 2, "molecule_synonyms": []},
+                    [{"efo_term": "cancer"}],
+                )
+
+                self.assertIsNotNone(row)
+                self.assertFalse(row.include_for_matching)
+                self.assertEqual(row.exclusion_reason, "canonical biology target")
+                self.assertEqual(row.matching_aliases, [])
+
+    def test_drug_blocklist_can_match_name_without_chembl_id(self):
+        row = vocab.build_vocabulary_row(
+            "CHEMBL_FUTURE",
+            {"pref_name": "LOW MOLECULAR WEIGHT HEPARIN", "max_phase": 4, "molecule_synonyms": []},
+            [{"efo_term": "cancer"}],
+            drug_blocklist={"low molecular weight heparin": "non-oncology supportive/other; anticoagulant"},
+        )
+
+        self.assertIsNotNone(row)
+        self.assertFalse(row.include_for_matching)
+        self.assertIn("non-oncology supportive/other", row.exclusion_reason)
 
     def test_collect_cancer_indications_filters_and_follows_pagination(self):
         first_url = "https://www.ebi.ac.uk/chembl/api/data/drug_indication.json?format=json&limit=1000"

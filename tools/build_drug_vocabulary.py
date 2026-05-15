@@ -130,6 +130,8 @@ BIOLOGY_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 
+INTERLEUKIN_ABBREVIATION_RE = re.compile(r"^il[-\s]?\d+[a-z]?$", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class AliasRecord:
@@ -223,6 +225,32 @@ def polite_sleep(delay: float, jitter: float) -> None:
     seconds = max(0.0, delay + random.uniform(0, max(0.0, jitter)))
     if seconds:
         time.sleep(seconds)
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    minutes, sec = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{sec:02d}s"
+    if minutes:
+        return f"{minutes}m{sec:02d}s"
+    return f"{sec}s"
+
+
+def progress_line(label: str, current: int, total: int | None = None, start_time: float | None = None) -> str:
+    pieces = [label]
+    if total:
+        pieces.append(f"{current}/{total} ({current / total:.1%})")
+    else:
+        pieces.append(str(current))
+    if start_time is not None:
+        elapsed = time.monotonic() - start_time
+        pieces.append(f"elapsed {format_duration(elapsed)}")
+        if total and current:
+            remaining = (elapsed / current) * max(0, total - current)
+            pieces.append(f"eta {format_duration(remaining)}")
+    return "; ".join(pieces)
 
 
 def clean_text(value: Any) -> str:
@@ -335,11 +363,15 @@ def fetch_ols_cancer_ids(client: HttpClient) -> set[str]:
 
     ids = {normalized_id(value) for value in CANCER_ROOT_IDS} | {compact_id(value) for value in CANCER_ROOT_IDS}
     descendants_url = f"{OLS_API_BASE}/ontologies/efo/terms/{double_urlencode('http://www.ebi.ac.uk/efo/EFO_0000311')}/descendants"
+    print("Fetching OLS cancer descendant terms...", file=sys.stderr)
+    count = 0
     try:
         for term in iter_paginated(client, descendants_url, "_embedded", params={"size": 500}):
             add_ols_term_ids(term, ids)
+            count += 1
     except Exception as exc:  # noqa: BLE001 - OLS is a convenience seed, not a hard dependency.
         print(f"Warning: OLS cancer descendant lookup failed; using keyword fallback only ({exc})", file=sys.stderr)
+    print(f"Collected {len(ids)} cancer ontology IDs from {count} OLS descendant terms/root seeds", file=sys.stderr)
     return ids
 
 
@@ -366,7 +398,18 @@ def collect_cancer_indications(
     seen_by_molecule: dict[str, set[str]] = {}
     params = {"format": "json", "limit": 1000}
     records = iter_paginated(client, f"{CHEMBL_API_BASE}/drug_indication.json", "drug_indications", params=params, limit=limit)
+    start_time = time.monotonic()
+    scanned = 0
+    matched = 0
+    print("Scanning ChEMBL drug indications for cancer-related records...", file=sys.stderr)
     for indication in records:
+        scanned += 1
+        if scanned % 1000 == 0:
+            print(
+                f"  indications scanned {scanned}; matched {matched}; drugs {len(indications_by_molecule)}; "
+                f"elapsed {format_duration(time.monotonic() - start_time)}",
+                file=sys.stderr,
+            )
         chembl_id = clean_text(indication.get("molecule_chembl_id"))
         if not chembl_id:
             continue
@@ -374,11 +417,17 @@ def collect_cancer_indications(
             continue
         if not is_cancer_indication(indication, cancer_ids):
             continue
+        matched += 1
         key = indication_key(indication)
         if key in seen_by_molecule.setdefault(chembl_id, set()):
             continue
         seen_by_molecule[chembl_id].add(key)
         indications_by_molecule.setdefault(chembl_id, []).append(indication)
+    print(
+        f"Finished indication scan: scanned {scanned}, matched {matched}, selected {len(indications_by_molecule)} drugs "
+        f"in {format_duration(time.monotonic() - start_time)}",
+        file=sys.stderr,
+    )
     return indications_by_molecule
 
 
@@ -411,6 +460,8 @@ def build_vocabulary_row(
     name = clean_text(molecule.get("pref_name")) or chembl_id
     drug_blocklist = drug_blocklist or {}
     drug_exclusion_reason = drug_blocklist.get(chembl_id.casefold()) or drug_blocklist.get(name.casefold()) or ""
+    if not drug_exclusion_reason and is_canonical_biology_target(name):
+        drug_exclusion_reason = "canonical biology target"
     synonyms = molecule.get("molecule_synonyms") or []
     aliases = clean_aliases(
         extract_synonyms(synonyms),
@@ -503,6 +554,8 @@ def alias_exclusion(
         return "ambiguous short alias", None
     if len(compact) < 4 and not any(char.isdigit() for char in compact):
         return "short alias without digits", None
+    if is_biology_target_alias(alias):
+        return "biology target alias", None
     if is_biology_phrase_alias(alias, syn_type):
         return "biology phrase alias", None
     if is_plain_single_word(alias) and not is_drug_like_alias(alias, syn_type):
@@ -519,6 +572,34 @@ def is_biology_phrase_alias(alias: str, syn_type: str) -> bool:
     if is_drug_like_alias(alias, syn_type):
         return False
     return bool(BIOLOGY_PHRASE_RE.search(alias))
+
+
+def is_canonical_biology_target(value: str) -> bool:
+    return is_biology_target_term(value)
+
+
+def is_biology_target_alias(value: str) -> bool:
+    return is_biology_target_term(value)
+
+
+def is_biology_target_term(value: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", " ", clean_text(value).casefold()).strip()
+    compact = re.sub(r"[^a-z0-9]", "", clean_text(value).casefold())
+    if not normalized:
+        return False
+    if normalized.startswith("programmed cell death") or normalized.startswith("programmed death"):
+        return True
+    if normalized.startswith("interleukin"):
+        return True
+    if INTERLEUKIN_ABBREVIATION_RE.fullmatch(clean_text(value)):
+        return True
+    if compact == "nyeso1":
+        return True
+    if normalized.startswith("toll like receptor"):
+        return True
+    if normalized.startswith("tumor infiltrating lymphocyte"):
+        return True
+    return False
 
 
 def is_drug_like_alias(alias: str, syn_type: str) -> bool:
@@ -591,13 +672,18 @@ def build_vocabulary(
     drug_blocklist: dict[str, str] | None = None,
     common_word_zipf_cutoff: float = DEFAULT_COMMON_WORD_ZIPF_CUTOFF,
 ) -> list[VocabularyRow]:
+    start_time = time.monotonic()
     cancer_ids = fetch_ols_cancer_ids(client) if use_ols else {
         normalized_id(value) for value in CANCER_ROOT_IDS
     } | {compact_id(value) for value in CANCER_ROOT_IDS}
+    if not use_ols:
+        print(f"Using {len(cancer_ids)} root cancer ontology IDs plus keyword fallback", file=sys.stderr)
     indications = collect_cancer_indications(client, cancer_ids, limit=limit, include_all_phases=include_all_phases)
 
     rows: list[VocabularyRow] = []
-    for chembl_id in sorted(indications):
+    chembl_ids = sorted(indications)
+    print(f"Fetching ChEMBL molecule records for {len(chembl_ids)} selected drugs...", file=sys.stderr)
+    for index, chembl_id in enumerate(chembl_ids, start=1):
         molecule = fetch_molecule(client, chembl_id)
         row = build_vocabulary_row(
             chembl_id,
@@ -609,7 +695,10 @@ def build_vocabulary(
         )
         if row:
             rows.append(row)
+        if index == 1 or index % 100 == 0 or index == len(chembl_ids):
+            print(progress_line("  molecules", index, len(chembl_ids), start_time), file=sys.stderr)
     rows.sort(key=lambda row: (row.name.casefold(), row.chembl_id))
+    print(f"Built {len(rows)} vocabulary rows in {format_duration(time.monotonic() - start_time)}", file=sys.stderr)
     return rows
 
 
@@ -619,7 +708,10 @@ def fetch_mechanisms_and_targets(
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     mechanisms_by_drug: dict[str, list[dict[str, Any]]] = {}
     targets_by_id: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    row_list = list(rows)
+    start_time = time.monotonic()
+    print(f"Fetching ChEMBL mechanism/target records for {len(row_list)} drugs...", file=sys.stderr)
+    for index, row in enumerate(row_list, start=1):
         mechanisms = fetch_mechanisms(client, row.chembl_id)
         mechanisms_by_drug[row.chembl_id] = mechanisms
         for mechanism in mechanisms:
@@ -630,6 +722,13 @@ def fetch_mechanisms_and_targets(
                 targets_by_id[target_chembl_id] = fetch_target(client, target_chembl_id)
             except RuntimeError as exc:
                 print(f"Warning: could not fetch target {target_chembl_id}: {exc}", file=sys.stderr)
+        if index == 1 or index % 100 == 0 or index == len(row_list):
+            mechanism_count = sum(len(items) for items in mechanisms_by_drug.values())
+            print(
+                f"{progress_line('  mechanisms', index, len(row_list), start_time)}; "
+                f"mechanism records {mechanism_count}; targets {len(targets_by_id)}",
+                file=sys.stderr,
+            )
     return mechanisms_by_drug, targets_by_id
 
 

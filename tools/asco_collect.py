@@ -277,6 +277,29 @@ def polite_sleep(delay: float, jitter: float) -> None:
         time.sleep(seconds)
 
 
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    minutes, sec = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{sec:02d}s"
+    if minutes:
+        return f"{minutes}m{sec:02d}s"
+    return f"{sec}s"
+
+
+def progress_summary(written: int, target: int | None, start_time: float) -> str:
+    elapsed = time.monotonic() - start_time
+    pieces = [f"written {written}"]
+    if target:
+        pieces.append(f"target {target}")
+        if written:
+            remaining = (elapsed / written) * max(0, target - written)
+            pieces.append(f"eta {format_duration(remaining)}")
+    pieces.append(f"elapsed {format_duration(elapsed)}")
+    return "; ".join(pieces)
+
+
 def stable_hash(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:20]
@@ -502,8 +525,12 @@ def collect(args: argparse.Namespace) -> int:
     collected = 0
     page = args.start_page
     total: int | None = None
+    start_time = time.monotonic()
+    initial_existing_count = len(existing_ids)
 
     print(f"Search filters: {json.dumps(filters, ensure_ascii=False)}", file=sys.stderr)
+    if existing_ids:
+        print(f"Resume state: {len(existing_ids)} presentation IDs already present in {args.out}", file=sys.stderr)
     while True:
         search_vars = {
             "q": args.query or "*",
@@ -523,15 +550,24 @@ def collect(args: argparse.Namespace) -> int:
         groups = ((search.get("result") or {}).get("groups") or {})
         total = groups.get("total", total)
         hits = groups.get("hits") or []
-        print(f"Page {page}: {len(hits)} hits (total={total})", file=sys.stderr)
+        target = args.limit
+        if target is None and total is not None:
+            target = max(0, total - initial_existing_count)
+        print(
+            f"Page {page}: {len(hits)} hits (total={total}); {progress_summary(collected, target, start_time)}",
+            file=sys.stderr,
+        )
         if not hits:
             break
 
+        page_written = 0
+        page_skipped = 0
         for hit in hits:
             presentation_id = str(hit.get("contentId") or "")
             if not presentation_id:
                 continue
             if presentation_id in existing_ids:
+                page_skipped += 1
                 continue
             detail_data = client.execute(
                 "presentation",
@@ -553,9 +589,20 @@ def collect(args: argparse.Namespace) -> int:
             append_jsonl(args.out, record)
             existing_ids.add(presentation_id)
             collected += 1
+            page_written += 1
             print(f"  wrote {presentation_id} {record.get('doi') or ''}", file=sys.stderr)
             if args.limit and collected >= args.limit:
+                print(
+                    f"Reached limit after page {page}: {progress_summary(collected, args.limit, start_time)}",
+                    file=sys.stderr,
+                )
                 return collected
+
+        print(
+            f"Page {page} summary: wrote {page_written}, skipped {page_skipped}; "
+            f"{progress_summary(collected, target, start_time)}",
+            file=sys.stderr,
+        )
 
         if total is not None and page * args.page_size >= total:
             break

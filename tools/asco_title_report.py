@@ -27,6 +27,9 @@ REPORT_COLUMNS = [
 ]
 
 
+ILLEGAL_EXCEL_CHARACTERS_RE = re.compile(r"[\x00-\x08\x0B-\x0C\x0E-\x1F]")
+
+
 @dataclass(frozen=True)
 class DrugEntry:
     name: str
@@ -42,6 +45,14 @@ class DrugPattern:
     canonical_name: str
     term: str
     pattern: re.Pattern[str]
+
+
+@dataclass(frozen=True)
+class DrugMatch:
+    canonical_name: str
+    term: str
+    start: int
+    end: int
 
 
 def load_drugs(path: Path) -> list[DrugEntry]:
@@ -119,8 +130,8 @@ def load_drug_entries(args: argparse.Namespace) -> list[DrugEntry]:
     return load_drugs(args.drugs)
 
 
-def clean_cell(value: str | None) -> str:
-    return (value or "").strip()
+def clean_cell(value: Any | None) -> str:
+    return ILLEGAL_EXCEL_CHARACTERS_RE.sub("", str(value or "")).strip()
 
 
 def compile_drug_patterns(entries: Iterable[DrugEntry]) -> list[DrugPattern]:
@@ -158,20 +169,38 @@ def boundary_pattern(term: str) -> str:
 
 
 def find_drugs(title: str | None, patterns: Iterable[DrugPattern]) -> list[str]:
-    title = title or ""
-    matches: list[tuple[int, int, str]] = []
-    for item in patterns:
-        for match in item.pattern.finditer(title):
-            matches.append((match.start(), -len(item.term), item.canonical_name))
-
     found: list[str] = []
     seen: set[str] = set()
-    for _, _, canonical in sorted(matches):
-        key = canonical.casefold()
+    for match in find_drug_matches(title, patterns):
+        key = match.canonical_name.casefold()
         if key not in seen:
             seen.add(key)
-            found.append(canonical)
+            found.append(match.canonical_name)
     return found
+
+
+def find_drug_matches(title: str | None, patterns: Iterable[DrugPattern]) -> list[DrugMatch]:
+    title = title or ""
+    matches: list[DrugMatch] = []
+    for item in patterns:
+        for match in item.pattern.finditer(title):
+            matches.append(
+                DrugMatch(
+                    canonical_name=item.canonical_name,
+                    term=item.term,
+                    start=match.start(),
+                    end=match.end(),
+                )
+            )
+
+    kept: list[DrugMatch] = []
+    for item in sorted(matches, key=lambda value: (-(value.end - value.start), value.start, value.term.casefold())):
+        if any(item.start >= kept_item.start and item.end <= kept_item.end for kept_item in kept):
+            continue
+        kept.append(item)
+
+    kept.sort(key=lambda value: (value.start, -(value.end - value.start), value.term.casefold()))
+    return kept
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
