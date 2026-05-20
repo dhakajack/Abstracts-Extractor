@@ -51,7 +51,6 @@ class BuildDrugVocabularyTest(unittest.TestCase):
                 vocab.AliasRecord(alias="Warfarine", syn_type="INN_FRENCH"),
             ],
             canonical_name="WARFARIN",
-            alias_blocklist=set(),
             common_word_zipf_cutoff=3.5,
         )
 
@@ -93,7 +92,9 @@ class BuildDrugVocabularyTest(unittest.TestCase):
                 vocab.AliasRecord(alias="IL-2a", syn_type="RESEARCH_CODE"),
                 vocab.AliasRecord(alias="NY-ESO-1", syn_type="OTHER"),
                 vocab.AliasRecord(alias="toll-like receptor 9", syn_type="OTHER"),
+                vocab.AliasRecord(alias="toll like receptor 7", syn_type="OTHER"),
                 vocab.AliasRecord(alias="tumor-infiltrating lymphocyte", syn_type="OTHER"),
+                vocab.AliasRecord(alias="lymphocyte activation gene 3 protein", syn_type="OTHER"),
                 vocab.AliasRecord(alias="ALDESLEUKIN", syn_type="INN"),
                 vocab.AliasRecord(alias="IL-13-PE38", syn_type="RESEARCH_CODE"),
             ],
@@ -109,7 +110,9 @@ class BuildDrugVocabularyTest(unittest.TestCase):
                 "IL-2a",
                 "NY-ESO-1",
                 "toll-like receptor 9",
+                "toll like receptor 7",
                 "tumor-infiltrating lymphocyte",
+                "lymphocyte activation gene 3 protein",
             }:
                 self.assertEqual(alias.exclusion_reason, "biology target alias")
 
@@ -188,6 +191,7 @@ class BuildDrugVocabularyTest(unittest.TestCase):
             "TOLL LIKE RECEPTOR 7",
             "TUMOR-INFILTRATING LYMPHOCYTE",
             "TUMOR INFILTRATING LYMPHOCYTE",
+            "LYMPHOCYTE ACTIVATION GENE 3 PROTEIN",
         ]
 
         for name in examples:

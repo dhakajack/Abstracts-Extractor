@@ -41,8 +41,8 @@ OUTPUT_COLUMNS = [
     "indication_terms",
 ]
 
-DEFAULT_ALIAS_BLOCKLIST = Path("resources/alias_blocklist.txt")
 DEFAULT_DRUG_BLOCKLIST = Path("resources/drug_blocklist.tsv")
+DEFAULT_BIOLOGY_TARGET_BLOCKLIST = Path("resources/biology_target_blocklist.txt")
 DEFAULT_COMMON_WORD_ZIPF_CUTOFF = 3.5
 
 CANCER_ROOT_IDS = {
@@ -204,6 +204,12 @@ class VocabularyRow:
         if not self.include_for_matching:
             return []
         return [record.alias for record in self.aliases if record.include_for_matching]
+
+
+@dataclass(frozen=True)
+class BiologyTargetBlocklist:
+    prefixes: tuple[str, ...] = ()
+    exact: tuple[str, ...] = ()
 
 
 def build_url(url: str, params: dict[str, Any] | None = None) -> str:
@@ -453,20 +459,20 @@ def build_vocabulary_row(
     chembl_id: str,
     molecule: dict[str, Any],
     indications: Iterable[dict[str, Any]],
-    alias_blocklist: set[str] | None = None,
     drug_blocklist: dict[str, str] | None = None,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
     common_word_zipf_cutoff: float = DEFAULT_COMMON_WORD_ZIPF_CUTOFF,
 ) -> VocabularyRow | None:
     name = clean_text(molecule.get("pref_name")) or chembl_id
     drug_blocklist = drug_blocklist or {}
     drug_exclusion_reason = drug_blocklist.get(chembl_id.casefold()) or drug_blocklist.get(name.casefold()) or ""
-    if not drug_exclusion_reason and is_canonical_biology_target(name):
+    if not drug_exclusion_reason and is_canonical_biology_target(name, biology_target_blocklist):
         drug_exclusion_reason = "canonical biology target"
     synonyms = molecule.get("molecule_synonyms") or []
     aliases = clean_aliases(
         extract_synonyms(synonyms),
         canonical_name=name,
-        alias_blocklist=alias_blocklist,
+        biology_target_blocklist=biology_target_blocklist,
         common_word_zipf_cutoff=common_word_zipf_cutoff,
     )
     max_phase = clean_text(molecule.get("max_phase"))
@@ -493,11 +499,10 @@ def extract_synonyms(synonyms: Iterable[dict[str, Any]]) -> list[AliasRecord]:
 def clean_aliases(
     values: Iterable[str | AliasRecord],
     canonical_name: str,
-    alias_blocklist: set[str] | None = None,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
     common_word_zipf_cutoff: float = DEFAULT_COMMON_WORD_ZIPF_CUTOFF,
 ) -> list[AliasRecord]:
     canonical_key = canonical_name.casefold()
-    alias_blocklist = alias_blocklist or set()
     aliases: list[AliasRecord] = []
     seen: set[str] = set()
     for value in values:
@@ -511,7 +516,7 @@ def clean_aliases(
         exclusion_reason, english_zipf = alias_exclusion(
             alias,
             source.syn_type,
-            alias_blocklist,
+            biology_target_blocklist,
             common_word_zipf_cutoff,
         )
         seen.add(key)
@@ -532,7 +537,7 @@ def is_ambiguous_alias(alias: str) -> bool:
     reason, _ = alias_exclusion(
         alias,
         syn_type="",
-        alias_blocklist=set(),
+        biology_target_blocklist=None,
         common_word_zipf_cutoff=DEFAULT_COMMON_WORD_ZIPF_CUTOFF,
     )
     return bool(reason)
@@ -541,20 +546,16 @@ def is_ambiguous_alias(alias: str) -> bool:
 def alias_exclusion(
     alias: str,
     syn_type: str,
-    alias_blocklist: set[str],
+    biology_target_blocklist: BiologyTargetBlocklist | None,
     common_word_zipf_cutoff: float,
 ) -> tuple[str, float | None]:
     compact = re.sub(r"[^A-Za-z0-9]", "", alias)
     key = compact.casefold()
-    if key in alias_blocklist or alias.casefold() in alias_blocklist:
-        if is_drug_like_alias(alias, syn_type):
-            return "", None
-        return "common-word blocklist", common_english_zipf(alias)
     if key in AMBIGUOUS_SHORT_ALIASES:
         return "ambiguous short alias", None
     if len(compact) < 4 and not any(char.isdigit() for char in compact):
         return "short alias without digits", None
-    if is_biology_target_alias(alias):
+    if is_biology_target_alias(alias, biology_target_blocklist):
         return "biology target alias", None
     if is_biology_phrase_alias(alias, syn_type):
         return "biology phrase alias", None
@@ -574,32 +575,42 @@ def is_biology_phrase_alias(alias: str, syn_type: str) -> bool:
     return bool(BIOLOGY_PHRASE_RE.search(alias))
 
 
-def is_canonical_biology_target(value: str) -> bool:
-    return is_biology_target_term(value)
+def is_canonical_biology_target(
+    value: str,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
+) -> bool:
+    return is_biology_target_term(value, biology_target_blocklist)
 
 
-def is_biology_target_alias(value: str) -> bool:
-    return is_biology_target_term(value)
+def is_biology_target_alias(
+    value: str,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
+) -> bool:
+    return is_biology_target_term(value, biology_target_blocklist)
 
 
-def is_biology_target_term(value: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]+", " ", clean_text(value).casefold()).strip()
-    compact = re.sub(r"[^a-z0-9]", "", clean_text(value).casefold())
+def is_biology_target_term(
+    value: str,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
+) -> bool:
+    normalized = normalize_biology_target_prefix(value)
+    compact = normalize_biology_target_exact(value)
     if not normalized:
         return False
-    if normalized.startswith("programmed cell death") or normalized.startswith("programmed death"):
-        return True
-    if normalized.startswith("interleukin"):
-        return True
     if INTERLEUKIN_ABBREVIATION_RE.fullmatch(clean_text(value)):
         return True
-    if compact == "nyeso1":
+    blocklist = biology_target_blocklist or load_biology_target_blocklist(DEFAULT_BIOLOGY_TARGET_BLOCKLIST)
+    if compact in blocklist.exact:
         return True
-    if normalized.startswith("toll like receptor"):
-        return True
-    if normalized.startswith("tumor infiltrating lymphocyte"):
-        return True
-    return False
+    return any(normalized.startswith(prefix) for prefix in blocklist.prefixes)
+
+
+def normalize_biology_target_prefix(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", clean_text(value).casefold()).strip()
+
+
+def normalize_biology_target_exact(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", clean_text(value).casefold())
 
 
 def is_drug_like_alias(alias: str, syn_type: str) -> bool:
@@ -628,17 +639,28 @@ def common_english_zipf(alias: str) -> float:
     return float(zipf_frequency(alias, "en"))
 
 
-def load_alias_blocklist(path: Path | None) -> set[str]:
+def load_biology_target_blocklist(path: Path | None) -> BiologyTargetBlocklist:
     if path is None or not path.exists():
-        return set()
-    values: set[str] = set()
+        return BiologyTargetBlocklist()
+    prefixes: list[str] = []
+    exact: list[str] = []
     with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle, start=1):
             value = line.split("#", 1)[0].strip()
-            if value:
-                values.add(value.casefold())
-                values.add(re.sub(r"[^A-Za-z0-9]", "", value).casefold())
-    return values
+            if not value:
+                continue
+            if ":" not in value:
+                raise ValueError(f"{path}:{line_number} must use 'prefix:' or 'exact:'")
+            mode, term = (part.strip() for part in value.split(":", 1))
+            if not term:
+                raise ValueError(f"{path}:{line_number} has an empty biology target term")
+            if mode.casefold() == "prefix":
+                prefixes.append(normalize_biology_target_prefix(term))
+            elif mode.casefold() == "exact":
+                exact.append(normalize_biology_target_exact(term))
+            else:
+                raise ValueError(f"{path}:{line_number} uses unsupported mode '{mode}'")
+    return BiologyTargetBlocklist(tuple(prefixes), tuple(exact))
 
 
 def load_drug_blocklist(path: Path | None) -> dict[str, str]:
@@ -668,11 +690,12 @@ def build_vocabulary(
     limit: int | None = None,
     include_all_phases: bool = False,
     use_ols: bool = True,
-    alias_blocklist: set[str] | None = None,
     drug_blocklist: dict[str, str] | None = None,
+    biology_target_blocklist: BiologyTargetBlocklist | None = None,
     common_word_zipf_cutoff: float = DEFAULT_COMMON_WORD_ZIPF_CUTOFF,
 ) -> list[VocabularyRow]:
     start_time = time.monotonic()
+    biology_target_blocklist = biology_target_blocklist or load_biology_target_blocklist(DEFAULT_BIOLOGY_TARGET_BLOCKLIST)
     cancer_ids = fetch_ols_cancer_ids(client) if use_ols else {
         normalized_id(value) for value in CANCER_ROOT_IDS
     } | {compact_id(value) for value in CANCER_ROOT_IDS}
@@ -689,8 +712,8 @@ def build_vocabulary(
             chembl_id,
             molecule,
             indications[chembl_id],
-            alias_blocklist=alias_blocklist,
             drug_blocklist=drug_blocklist,
+            biology_target_blocklist=biology_target_blocklist,
             common_word_zipf_cutoff=common_word_zipf_cutoff,
         )
         if row:
@@ -1090,16 +1113,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exclude plain non-drug-like English aliases at or above this wordfreq Zipf score",
     )
     parser.add_argument(
-        "--alias-blocklist",
-        type=Path,
-        default=DEFAULT_ALIAS_BLOCKLIST,
-        help="Line-oriented common-word alias blocklist",
-    )
-    parser.add_argument(
         "--drug-blocklist",
         type=Path,
         default=DEFAULT_DRUG_BLOCKLIST,
         help="TSV of ChEMBL compounds to keep in SQLite but exclude from matching",
+    )
+    parser.add_argument(
+        "--biology-target-blocklist",
+        type=Path,
+        default=DEFAULT_BIOLOGY_TARGET_BLOCKLIST,
+        help="Line-oriented biology target blocklist with prefix:/exact: modes",
     )
     return parser
 
@@ -1117,8 +1140,8 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         include_all_phases=args.include_all_phases,
         use_ols=not args.skip_ols,
-        alias_blocklist=load_alias_blocklist(args.alias_blocklist),
         drug_blocklist=load_drug_blocklist(args.drug_blocklist),
+        biology_target_blocklist=load_biology_target_blocklist(args.biology_target_blocklist),
         common_word_zipf_cutoff=args.common_word_zipf_cutoff,
     )
     mechanisms_by_drug: dict[str, list[dict[str, Any]]] = {}

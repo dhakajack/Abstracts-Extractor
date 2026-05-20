@@ -1,2 +1,0 @@
-# Common English aliases that are legitimate ChEMBL synonyms but unsafe for
-# title matching. Keep entries lowercase; comments and blank lines are ignored.

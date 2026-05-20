@@ -88,6 +88,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'ABC-123', 'ABC-123', 'high', 'specific code', 1, 0, 'llm_only', '["ALT-1"]');
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'IL-2', 'IL-2', 'high', 'biology target', 1, 0, 'llm_only', '[]');
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'PD-L1', 'PROGRAMMED CELL DEATH 1 LIGAND 1', 'high', 'biology target', 1, 0, 'llm_only', '[]');
+                    INSERT INTO drug_mentions VALUES (2, 'p1', 'LAG-3', 'LYMPHOCYTE ACTIVATION GENE 3 PROTEIN', 'high', 'biology target', 1, 0, 'llm_only', '[]');
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'class', 'PD-1 blockade', 'high', 'not included', 0, 0, 'llm_only', '[]');
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'drug', 'Known', 'high', 'not included', 1, 1, 'chembl_matched', '[]');
                     """
@@ -177,6 +178,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "p1": [
                 early.LlmOnlyMention("p1", "XYZ-001", ("ALT-XYZ",), "high", "specific development code"),
                 early.LlmOnlyMention("p1", "IL-2", (), "high", "biology target"),
+                early.LlmOnlyMention("p1", "LYMPHOCYTE ACTIVATION GENE 3 PROTEIN", (), "high", "biology target"),
                 early.LlmOnlyMention("p1", "unfractionated heparin", (), "high", "supportive anticoagulant"),
             ]
         }

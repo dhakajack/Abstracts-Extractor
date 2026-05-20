@@ -1,0 +1,12 @@
+# Biology target terms that should not be treated as specific drugs.
+# Modes:
+# - prefix: normalized text must start with this phrase
+# - exact: normalized compact text must exactly match this value
+
+prefix: programmed cell death
+prefix: programmed death
+prefix: interleukin
+prefix: toll like receptor
+prefix: tumor infiltrating lymphocyte
+prefix: lymphocyte activation gene 3
+exact: nyeso1

@@ -210,8 +210,11 @@ excluded. For `syn_type = OTHER`, broad biology phrases containing terms like
 `growth factor`, `receptor`, `ligand`, `protein`, `antigen`, `cytokine`,
 `interleukin`, `hormone`, `enzyme`, `fusion protein`, or `glycoprotein` are
 also excluded because they are prone to describing biomarkers or disease
-biology rather than drug mentions. `resources/alias_blocklist.txt` remains a
-manual fallback for unsafe individual aliases.
+biology rather than drug mentions. Specific biology-target prefixes and exact
+terms that should be suppressed for both canonical names and aliases belong in
+`resources/biology_target_blocklist.txt`; this is the right place to add
+experience-based false positives such as receptor-family terms. The file uses
+line-oriented `prefix:` and `exact:` entries.
 
 Some ChEMBL compounds have cancer indications but are not intended anti-cancer
 drug title matches, such as anticoagulants or endogenous metabolic compounds.

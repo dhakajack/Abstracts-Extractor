@@ -445,7 +445,8 @@ def is_reportable_llm_only_drug(name: str, blocked_drug_keys: set[str] | None = 
     cleaned = title_report.clean_cell(name)
     if not cleaned:
         return False
-    if vocab.is_canonical_biology_target(cleaned):
+    biology_target_blocklist = vocab.load_biology_target_blocklist(vocab.DEFAULT_BIOLOGY_TARGET_BLOCKLIST)
+    if vocab.is_canonical_biology_target(cleaned, biology_target_blocklist):
         return False
     blocked_drug_keys = blocked_drug_keys or set()
     return llm_report.normalize_drug_key(cleaned) not in blocked_drug_keys
