@@ -20,34 +20,38 @@ import pycountry
 import build_drug_vocabulary as vocab
 
 
-REPORT_COLUMNS = [
+OUTREACH_COLUMNS = [
     "first_author_last_first",
-    "first_author",
-    "first_author_affiliation",
     "first_author_country",
+    "first_author_affiliation",
+    "author_is_commercial",
+    "drug_name",
+    "drug_type",
+    "drug_use_context",
+    "target_cancer",
+    "abstract_number",
+    "title",
+]
+
+DIAGNOSTIC_COLUMNS = [
+    "first_author",
     "first_author_country_iso3",
     "first_author_country_source",
-    "drug_name",
     "drug_source",
     "early_development_tier",
     "early_development_reason",
     "chembl_id",
     "chembl_max_phase",
-    "drug_type",
-    "target_cancer",
-    "author_is_commercial",
-    "drug_use_context",
     "llm_synonyms",
     "llm_confidence",
     "llm_reason",
-    "abstract_number",
-    "title",
     "presentation_id",
     "asco_url",
     "journal_citation",
     "all_chembl_drugs",
     "all_llm_only_drugs",
 ]
+REPORT_COLUMNS = OUTREACH_COLUMNS + DIAGNOSTIC_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -714,6 +718,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font
+        from openpyxl.utils import get_column_letter
     except ImportError as exc:
         raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
 
@@ -728,36 +733,47 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
 
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
-    widths = {
-        "A": 26,
-        "B": 26,
-        "C": 45,
-        "D": 22,
-        "E": 15,
-        "F": 25,
-        "G": 28,
-        "H": 15,
-        "I": 26,
-        "J": 55,
-        "K": 18,
-        "L": 14,
-        "M": 28,
-        "N": 26,
-        "O": 18,
-        "P": 20,
-        "Q": 30,
-        "R": 16,
-        "S": 55,
-        "T": 16,
-        "U": 80,
-        "V": 18,
-        "W": 45,
-        "X": 38,
-        "Y": 45,
-        "Z": 45,
+    widths_by_column = {
+        "first_author_last_first": 26,
+        "first_author_country": 22,
+        "first_author_affiliation": 45,
+        "author_is_commercial": 18,
+        "drug_name": 28,
+        "drug_type": 28,
+        "drug_use_context": 20,
+        "target_cancer": 26,
+        "abstract_number": 16,
+        "title": 80,
+        "first_author": 26,
+        "first_author_country_iso3": 15,
+        "first_author_country_source": 25,
+        "drug_source": 15,
+        "early_development_tier": 26,
+        "early_development_reason": 55,
+        "chembl_id": 18,
+        "chembl_max_phase": 14,
+        "llm_synonyms": 30,
+        "llm_confidence": 16,
+        "llm_reason": 55,
+        "presentation_id": 18,
+        "asco_url": 45,
+        "journal_citation": 38,
+        "all_chembl_drugs": 45,
+        "all_llm_only_drugs": 45,
     }
-    for column, width in widths.items():
-        sheet.column_dimensions[column].width = width
+    for index, column_name in enumerate(REPORT_COLUMNS, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = widths_by_column[column_name]
+
+    diagnostic_start = len(OUTREACH_COLUMNS) + 1
+    diagnostic_end = len(REPORT_COLUMNS)
+    if diagnostic_start <= diagnostic_end:
+        start_letter = get_column_letter(diagnostic_start)
+        end_letter = get_column_letter(diagnostic_end)
+        collapsed_letter = get_column_letter(diagnostic_end + 1)
+        sheet.column_dimensions.group(start_letter, end_letter, outline_level=1, hidden=True)
+        sheet.column_dimensions[collapsed_letter].collapsed = True
+        sheet.sheet_properties.outlinePr.summaryRight = True
+
     for row in sheet.iter_rows(min_row=2):
         for cell in row:
             alignment = copy.copy(cell.alignment)

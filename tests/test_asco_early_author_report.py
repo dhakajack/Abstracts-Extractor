@@ -12,6 +12,80 @@ import asco_title_report as title_report
 
 
 class EarlyAuthorReportTest(unittest.TestCase):
+    def test_report_columns_put_outreach_fields_first_and_preserve_all_columns(self):
+        expected_outreach_columns = [
+            "first_author_last_first",
+            "first_author_country",
+            "first_author_affiliation",
+            "author_is_commercial",
+            "drug_name",
+            "drug_type",
+            "drug_use_context",
+            "target_cancer",
+            "abstract_number",
+            "title",
+        ]
+        expected_all_columns = {
+            *expected_outreach_columns,
+            "first_author",
+            "first_author_country_iso3",
+            "first_author_country_source",
+            "drug_source",
+            "early_development_tier",
+            "early_development_reason",
+            "chembl_id",
+            "chembl_max_phase",
+            "llm_synonyms",
+            "llm_confidence",
+            "llm_reason",
+            "presentation_id",
+            "asco_url",
+            "journal_citation",
+            "all_chembl_drugs",
+            "all_llm_only_drugs",
+        }
+
+        self.assertEqual(early.REPORT_COLUMNS[:10], expected_outreach_columns)
+        self.assertEqual(set(early.REPORT_COLUMNS), expected_all_columns)
+        self.assertEqual(len(early.REPORT_COLUMNS), len(expected_all_columns))
+
+    def test_write_xlsx_groups_and_collapses_diagnostic_columns(self):
+        row = {column: "" for column in early.REPORT_COLUMNS}
+        row.update(
+            {
+                "first_author_last_first": "Author, First",
+                "first_author_country": "United States",
+                "first_author_affiliation": "Cancer Center",
+                "author_is_commercial": False,
+                "drug_name": "DrugA",
+                "drug_type": "an investigational agent",
+                "drug_use_context": "interventional",
+                "target_cancer": "NSCLC",
+                "abstract_number": "1001",
+                "title": "Phase 1 study of DrugA in NSCLC.",
+                "first_author": "First Author",
+            }
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            out_path = Path(directory) / "early.xlsx"
+            early.write_xlsx([row], out_path)
+
+            from openpyxl import load_workbook
+
+            sheet = load_workbook(out_path).active
+
+        headers = [cell.value for cell in sheet[1]]
+        self.assertEqual(headers, early.REPORT_COLUMNS)
+        for column_letter in "ABCDEFGHIJ":
+            self.assertFalse(sheet.column_dimensions[column_letter].hidden)
+            self.assertEqual(sheet.column_dimensions[column_letter].outlineLevel, 0)
+        diagnostic_group = sheet.column_dimensions["K"]
+        self.assertEqual(diagnostic_group.min, 11)
+        self.assertEqual(diagnostic_group.max, len(early.REPORT_COLUMNS))
+        self.assertTrue(diagnostic_group.hidden)
+        self.assertEqual(diagnostic_group.outlineLevel, 1)
+        self.assertTrue(sheet.column_dimensions["AA"].collapsed)
+
     def test_phase_tiers(self):
         cases = {
             "0.5": "definite_early_phase",
