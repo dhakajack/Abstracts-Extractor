@@ -35,6 +35,8 @@ REPORT_COLUMNS = [
     "chembl_max_phase",
     "drug_type",
     "target_cancer",
+    "author_is_commercial",
+    "drug_use_context",
     "llm_synonyms",
     "llm_confidence",
     "llm_reason",
@@ -63,6 +65,13 @@ class LlmOnlyMention:
     confidence: str
     reason: str
     drug_type: str = "NA"
+
+
+@dataclass(frozen=True)
+class TitleAnnotationContext:
+    target_cancer: str = "NA"
+    author_is_commercial: bool = False
+    drug_use_context: str = "ambiguous"
 
 
 COUNTRY_ALIASES = {
@@ -335,17 +344,33 @@ def load_llm_drug_types(path: Path, run_id: int | None = None) -> dict[str, dict
 
 
 def load_target_cancers(path: Path, run_id: int | None = None) -> dict[str, str]:
+    return {
+        presentation_id: annotation.target_cancer
+        for presentation_id, annotation in load_title_annotation_contexts(path, run_id).items()
+    }
+
+
+def load_title_annotation_contexts(path: Path, run_id: int | None = None) -> dict[str, TitleAnnotationContext]:
     if run_id is None:
         run_id = latest_run_id(path)
     with sqlite3.connect(path) as connection:
         connection.row_factory = sqlite3.Row
-        if not table_columns(connection, "title_annotations"):
+        annotation_columns = table_columns(connection, "title_annotations")
+        if not annotation_columns:
             return {}
+        commercial_expr = (
+            "author_is_commercial" if "author_is_commercial" in annotation_columns else "0 AS author_is_commercial"
+        )
+        context_expr = "drug_use_context" if "drug_use_context" in annotation_columns else "'ambiguous' AS drug_use_context"
         return {
-            str(row["presentation_id"] or ""): llm_report.clean_optional_label(row["target_cancer"])
+            str(row["presentation_id"] or ""): TitleAnnotationContext(
+                target_cancer=llm_report.clean_optional_label(row["target_cancer"]),
+                author_is_commercial=bool(row["author_is_commercial"]),
+                drug_use_context=llm_report.clean_drug_use_context(row["drug_use_context"]),
+            )
             for row in connection.execute(
-                """
-                SELECT presentation_id, target_cancer
+                f"""
+                SELECT presentation_id, target_cancer, {commercial_expr}, {context_expr}
                 FROM title_annotations
                 WHERE run_id = ?
                 """,
@@ -367,6 +392,63 @@ def parse_synonyms_json(value: str | None) -> tuple[str, ...]:
     return tuple(title_report.clean_cell(str(item)) for item in parsed if title_report.clean_cell(str(item)))
 
 
+def drug_equivalence_groups(drug_entries: Iterable[title_report.DrugEntry]) -> dict[str, str]:
+    parent: dict[str, str] = {}
+
+    def find(key: str) -> str:
+        parent.setdefault(key, key)
+        if parent[key] != key:
+            parent[key] = find(parent[key])
+        return parent[key]
+
+    def union(left: str, right: str) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    for entry in drug_entries:
+        keys = [llm_report.normalize_drug_key(term) for term in entry.terms]
+        keys = [key for key in keys if key]
+        if not keys:
+            continue
+        anchor = keys[0]
+        find(anchor)
+        for key in keys[1:]:
+            union(anchor, key)
+
+    return {key: find(key) for key in parent}
+
+
+def collapse_equivalent_chembl_drugs(drug_names: Iterable[str], equivalence_groups: dict[str, str]) -> list[str]:
+    found: list[str] = []
+    seen_groups: set[str] = set()
+    for drug_name in drug_names:
+        key = llm_report.normalize_drug_key(drug_name)
+        group = equivalence_groups.get(key, key)
+        if not group or group in seen_groups:
+            continue
+        seen_groups.add(group)
+        found.append(drug_name)
+    return found
+
+
+def dedupe_llm_only_mentions(mentions: Iterable[LlmOnlyMention]) -> list[LlmOnlyMention]:
+    found: list[LlmOnlyMention] = []
+    seen_keys: set[str] = set()
+    for mention in mentions:
+        keys = {
+            llm_report.normalize_drug_key(mention.drug_name),
+            *(llm_report.normalize_drug_key(synonym) for synonym in mention.synonyms),
+        }
+        keys.discard("")
+        if keys & seen_keys:
+            continue
+        seen_keys.update(keys)
+        found.append(mention)
+    return found
+
+
 def build_rows(
     records: list[dict[str, Any]],
     drug_entries: list[title_report.DrugEntry],
@@ -375,11 +457,14 @@ def build_rows(
     blocked_drug_keys: set[str] | None = None,
     llm_drug_types: dict[str, dict[str, str]] | None = None,
     target_cancers: dict[str, str] | None = None,
+    title_annotations: dict[str, TitleAnnotationContext] | None = None,
 ) -> list[dict[str, Any]]:
     blocked_drug_keys = blocked_drug_keys or set()
     llm_drug_types = llm_drug_types or {}
     target_cancers = target_cancers or {}
+    title_annotations = title_annotations or {}
     patterns = title_report.compile_drug_patterns(drug_entries)
+    equivalence_groups = drug_equivalence_groups(drug_entries)
     rows: list[dict[str, Any]] = []
     for record in records:
         title = record.get("title_text") or ""
@@ -387,14 +472,17 @@ def build_rows(
             continue
         presentation_id = str(record.get("presentation_id") or "")
         author = first_author(record)
-        chembl_drugs = title_report.find_drugs(title, patterns)
-        llm_only = [
+        chembl_drugs = collapse_equivalent_chembl_drugs(title_report.find_drugs(title, patterns), equivalence_groups)
+        llm_only = dedupe_llm_only_mentions(
             mention
             for mention in llm_mentions.get(presentation_id, [])
             if is_reportable_llm_only_drug(mention.drug_name, blocked_drug_keys)
-        ]
+        )
         all_llm_only_drugs = "; ".join(unique_names(mention.drug_name for mention in llm_only))
-        target_cancer = target_cancers.get(presentation_id, "NA")
+        annotation = title_annotations.get(
+            presentation_id,
+            TitleAnnotationContext(target_cancer=target_cancers.get(presentation_id, "NA")),
+        )
 
         for drug_name in chembl_drugs:
             metadata = drug_metadata.get(drug_name.casefold())
@@ -414,7 +502,9 @@ def build_rows(
                     chembl_id=metadata.chembl_id,
                     chembl_max_phase=metadata.max_phase,
                     drug_type=drug_type_for_name(presentation_id, metadata.name, llm_drug_types),
-                    target_cancer=target_cancer,
+                    target_cancer=annotation.target_cancer,
+                    author_is_commercial=annotation.author_is_commercial,
+                    drug_use_context=annotation.drug_use_context,
                     llm_synonyms="",
                     llm_confidence="",
                     llm_reason="",
@@ -435,7 +525,9 @@ def build_rows(
                     chembl_id="",
                     chembl_max_phase="",
                     drug_type=mention.drug_type,
-                    target_cancer=target_cancer,
+                    target_cancer=annotation.target_cancer,
+                    author_is_commercial=annotation.author_is_commercial,
+                    drug_use_context=annotation.drug_use_context,
                     llm_synonyms="; ".join(mention.synonyms),
                     llm_confidence=mention.confidence,
                     llm_reason=mention.reason,
@@ -479,11 +571,83 @@ def unique_names(names: Iterable[str]) -> list[str]:
     return found
 
 
+GREEK_LETTER_NAMES = (
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon",
+    "zeta",
+    "eta",
+    "theta",
+    "iota",
+    "kappa",
+    "lambda",
+    "mu",
+    "nu",
+    "xi",
+    "omicron",
+    "pi",
+    "rho",
+    "sigma",
+    "tau",
+    "upsilon",
+    "phi",
+    "chi",
+    "psi",
+    "omega",
+)
+GREEK_UNICODE_NAMES = {
+    "α": "alpha",
+    "β": "beta",
+    "γ": "gamma",
+    "δ": "delta",
+    "ε": "epsilon",
+    "ζ": "zeta",
+    "η": "eta",
+    "θ": "theta",
+    "ι": "iota",
+    "κ": "kappa",
+    "λ": "lambda",
+    "μ": "mu",
+    "ν": "nu",
+    "ξ": "xi",
+    "ο": "omicron",
+    "π": "pi",
+    "ρ": "rho",
+    "σ": "sigma",
+    "ς": "sigma",
+    "τ": "tau",
+    "υ": "upsilon",
+    "φ": "phi",
+    "χ": "chi",
+    "ψ": "psi",
+    "ω": "omega",
+}
+
+
+def indefinite_article_for_drug_type(value: str) -> str:
+    cleaned = title_report.clean_cell(value)
+    first_index = next((index for index, character in enumerate(cleaned) if character.isalnum()), None)
+    if first_index is None:
+        return "a"
+
+    meaningful = cleaned[first_index:].casefold()
+    first_character = meaningful[0]
+    if first_character.isdigit():
+        return "an" if first_character in {"1", "8"} else "a"
+
+    basis = GREEK_UNICODE_NAMES.get(first_character)
+    if basis is None:
+        basis = next((name for name in GREEK_LETTER_NAMES if meaningful.startswith(name)), first_character)
+    return "an" if basis[0] in {"a", "e", "i", "o", "u"} else "a"
+
+
 def display_drug_type(value: str | None) -> str:
     cleaned = title_report.clean_cell(value)
     if not cleaned or cleaned.casefold() == "na":
-        return "investigational agent"
-    return cleaned
+        cleaned = "investigational agent"
+    return f"{indefinite_article_for_drug_type(cleaned)} {cleaned}"
 
 
 def display_target_cancer(value: str | None) -> str:
@@ -507,6 +671,8 @@ def make_row(
     chembl_max_phase: str,
     drug_type: str,
     target_cancer: str,
+    author_is_commercial: bool,
+    drug_use_context: str,
     llm_synonyms: str,
     llm_confidence: str,
     llm_reason: str,
@@ -529,6 +695,8 @@ def make_row(
         "chembl_max_phase": chembl_max_phase,
         "drug_type": display_drug_type(drug_type),
         "target_cancer": display_target_cancer(target_cancer),
+        "author_is_commercial": bool(author_is_commercial),
+        "drug_use_context": llm_report.clean_drug_use_context(drug_use_context),
         "llm_synonyms": llm_synonyms,
         "llm_confidence": llm_confidence,
         "llm_reason": llm_reason,
@@ -575,16 +743,18 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
         "L": 14,
         "M": 28,
         "N": 26,
-        "O": 30,
-        "P": 16,
-        "Q": 55,
+        "O": 18,
+        "P": 20,
+        "Q": 30,
         "R": 16,
-        "S": 80,
-        "T": 18,
-        "U": 45,
-        "V": 38,
+        "S": 55,
+        "T": 16,
+        "U": 80,
+        "V": 18,
         "W": 45,
-        "X": 45,
+        "X": 38,
+        "Y": 45,
+        "Z": 45,
     }
     for column, width in widths.items():
         sheet.column_dimensions[column].width = width
@@ -625,15 +795,15 @@ def main() -> int:
         run_id = args.run_id or latest_run_id(args.llm_db)
         llm_mentions = load_llm_only_mentions(args.llm_db, run_id, blocked_drug_keys)
         llm_drug_types = load_llm_drug_types(args.llm_db, run_id)
-        target_cancers = load_target_cancers(args.llm_db, run_id)
+        title_annotations = load_title_annotation_contexts(args.llm_db, run_id)
         rows = build_rows(
-            records,
-            drug_entries,
-            drug_metadata,
-            llm_mentions,
-            blocked_drug_keys,
-            llm_drug_types,
-            target_cancers,
+            records=records,
+            drug_entries=drug_entries,
+            drug_metadata=drug_metadata,
+            llm_mentions=llm_mentions,
+            blocked_drug_keys=blocked_drug_keys,
+            llm_drug_types=llm_drug_types,
+            title_annotations=title_annotations,
         )
         write_xlsx(rows, args.out)
     except Exception as exc:

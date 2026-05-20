@@ -168,22 +168,28 @@ class EarlyAuthorReportTest(unittest.TestCase):
                     CREATE TABLE title_annotations (
                         run_id INTEGER,
                         presentation_id TEXT,
-                        target_cancer TEXT
+                        target_cancer TEXT,
+                        author_is_commercial INTEGER,
+                        drug_use_context TEXT
                     );
                     INSERT INTO llm_runs VALUES (2, '', '', '', '', '', 20);
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'DrugA', 'DrugA', 'high', '', 1, 1, 'chembl_matched', '[]', 'monoclonal antibody');
                     INSERT INTO drug_mentions VALUES (2, 'p1', 'XYZ-001', 'XYZ-001', 'high', '', 1, 0, 'llm_only', '[]', 'VEGFR inhibitor');
-                    INSERT INTO title_annotations VALUES (2, 'p1', 'NSCLC');
+                    INSERT INTO title_annotations VALUES (2, 'p1', 'NSCLC', 1, 'interventional');
                     """
                 )
 
             drug_types = early.load_llm_drug_types(db_path, 2)
             target_cancers = early.load_target_cancers(db_path, 2)
+            title_annotations = early.load_title_annotation_contexts(db_path, 2)
             mentions = early.load_llm_only_mentions(db_path, 2)
 
         self.assertEqual(drug_types["p1"]["druga"], "monoclonal antibody")
         self.assertEqual(drug_types["p1"]["xyz001"], "VEGFR inhibitor")
         self.assertEqual(target_cancers["p1"], "NSCLC")
+        self.assertEqual(title_annotations["p1"].target_cancer, "NSCLC")
+        self.assertTrue(title_annotations["p1"].author_is_commercial)
+        self.assertEqual(title_annotations["p1"].drug_use_context, "interventional")
         self.assertEqual(mentions["p1"][0].drug_type, "VEGFR inhibitor")
 
     def test_build_rows_includes_qualifying_chembl_and_llm_only_drugs(self):
@@ -234,12 +240,34 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(rows[-1]["first_author_country_iso3"], "")
         self.assertEqual(rows[-1]["first_author_country_source"], "unresolved")
         self.assertEqual([row["drug_type"] for row in rows], [
-            "investigational agent",
-            "investigational agent",
-            "investigational agent",
-            "investigational agent",
+            "an investigational agent",
+            "an investigational agent",
+            "an investigational agent",
+            "an investigational agent",
         ])
         self.assertEqual([row["target_cancer"] for row in rows], ["cancer", "cancer", "cancer", "cancer"])
+        self.assertEqual([row["author_is_commercial"] for row in rows], [False, False, False, False])
+        self.assertEqual([row["drug_use_context"] for row in rows], ["ambiguous", "ambiguous", "ambiguous", "ambiguous"])
+
+    def test_display_drug_type_adds_indefinite_article(self):
+        cases = {
+            "": "an investigational agent",
+            None: "an investigational agent",
+            "NA": "an investigational agent",
+            "monoclonal antibody": "a monoclonal antibody",
+            "ADC": "an ADC",
+            "VEGFR inhibitor": "a VEGFR inhibitor",
+            "alpha-emitter": "an alpha-emitter",
+            "α-emitter": "an α-emitter",
+            "beta-emitter": "a beta-emitter",
+            "β-emitter": "a β-emitter",
+            "(ADC)": "an (ADC)",
+            "8-aminoquinoline derivative": "an 8-aminoquinoline derivative",
+            "2 receptor agonist": "a 2 receptor agonist",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(early.display_drug_type(value), expected)
 
     def test_display_target_cancer_normalizes_report_output(self):
         cases = {
@@ -302,7 +330,13 @@ class EarlyAuthorReportTest(unittest.TestCase):
             ]
         }
         llm_drug_types = {"p1x": {"druga": "monoclonal antibody", "xyz001": "VEGFR inhibitor"}}
-        target_cancers = {"p1x": "NSCLC"}
+        title_annotations = {
+            "p1x": early.TitleAnnotationContext(
+                target_cancer="NSCLC",
+                author_is_commercial=True,
+                drug_use_context="interventional",
+            )
+        }
 
         rows = early.build_rows(
             records,
@@ -310,12 +344,79 @@ class EarlyAuthorReportTest(unittest.TestCase):
             metadata,
             llm_mentions,
             llm_drug_types=llm_drug_types,
-            target_cancers=target_cancers,
+            title_annotations=title_annotations,
         )
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "XYZ-001"])
-        self.assertEqual([row["drug_type"] for row in rows], ["monoclonal antibody", "VEGFR inhibitor"])
+        self.assertEqual([row["drug_type"] for row in rows], ["a monoclonal antibody", "a VEGFR inhibitor"])
         self.assertEqual([row["target_cancer"] for row in rows], ["NSCLC", "NSCLC"])
+        self.assertEqual([row["author_is_commercial"] for row in rows], [True, True])
+        self.assertEqual([row["drug_use_context"] for row in rows], ["interventional", "interventional"])
+
+    def test_build_rows_dedupes_equivalent_chembl_drug_entries(self):
+        records = [
+            {
+                "presentation_id": "p4",
+                "abstract_number": "4001",
+                "title_text": "Phase 1 study of DrugA and XYZ-001 in solid tumor.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        drug_entries = [
+            title_report.DrugEntry("XYZ-001", ()),
+            title_report.DrugEntry("DrugA", ("XYZ-001",)),
+            title_report.DrugEntry("DrugB", ()),
+        ]
+        metadata = {
+            "druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0"),
+            "xyz-001": early.DrugMetadata("CHEMBL_X", "XYZ-001", "1.0"),
+            "drugb": early.DrugMetadata("CHEMBL_B", "DrugB", "1.0"),
+        }
+
+        rows = early.build_rows(records, drug_entries, metadata, {})
+
+        self.assertEqual([row["drug_name"] for row in rows], ["DrugA"])
+        self.assertEqual(rows[0]["all_chembl_drugs"], "DrugA")
+
+    def test_build_rows_keeps_unrelated_chembl_drugs_separate(self):
+        records = [
+            {
+                "presentation_id": "p5",
+                "abstract_number": "4002",
+                "title_text": "Phase 1 study of DrugA and DrugB in solid tumor.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        drug_entries = [title_report.DrugEntry("DrugA", ()), title_report.DrugEntry("DrugB", ())]
+        metadata = {
+            "druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0"),
+            "drugb": early.DrugMetadata("CHEMBL_B", "DrugB", "1.0"),
+        }
+
+        rows = early.build_rows(records, drug_entries, metadata, {})
+
+        self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "DrugB"])
+
+    def test_build_rows_dedupes_equivalent_llm_only_mentions(self):
+        records = [
+            {
+                "presentation_id": "p6",
+                "abstract_number": "4003",
+                "title_text": "Phase 1 study of ABC-123 and XYZ-001 in solid tumor.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        llm_mentions = {
+            "p6": [
+                early.LlmOnlyMention("p6", "ABC-123", ("XYZ-001",), "high", "specific development code"),
+                early.LlmOnlyMention("p6", "XYZ-001", (), "medium", "alternate name"),
+            ]
+        }
+
+        rows = early.build_rows(records, [], {}, llm_mentions)
+
+        self.assertEqual([row["drug_name"] for row in rows], ["ABC-123"])
+        self.assertEqual(rows[0]["llm_synonyms"], "XYZ-001")
 
     def test_load_blocked_drug_keys_includes_database_and_tsv_entries(self):
         with tempfile.TemporaryDirectory() as directory:

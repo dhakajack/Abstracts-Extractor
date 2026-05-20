@@ -19,7 +19,7 @@ from typing import Any, Iterable
 import asco_title_report as title_report
 
 
-PROMPT_VERSION = "asco-title-drug-discovery-v5-cancer-mention"
+PROMPT_VERSION = "asco-title-drug-discovery-v6-title-annotations"
 DEFAULT_MODEL = "gpt-5-mini"
 
 
@@ -38,6 +38,8 @@ REPORT_COLUMNS = [
     "abstract_number",
     "title",
     "target_cancer",
+    "author_is_commercial",
+    "drug_use_context",
     "first_author",
     "other_authors",
     "chembl_drugs",
@@ -61,6 +63,7 @@ class TitleInput:
     asco_url: str
     journal_citation: str
     chembl_drugs: tuple[str, ...]
+    first_author_affiliation: str = ""
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,11 @@ class LlmMention:
 class TitleAnnotation:
     presentation_id: str
     target_cancer: str = "NA"
+    author_is_commercial: bool = False
+    drug_use_context: str = "ambiguous"
+
+
+DRUG_USE_CONTEXTS = {"interventional", "other", "ambiguous"}
 
 
 def normalize_drug_key(value: str | None) -> str:
@@ -265,6 +273,11 @@ def clean_optional_label(value: Any) -> str:
     return cleaned if cleaned else "NA"
 
 
+def clean_drug_use_context(value: Any) -> str:
+    cleaned = title_report.clean_cell(value).casefold()
+    return cleaned if cleaned in DRUG_USE_CONTEXTS else "ambiguous"
+
+
 def is_trivial_abbreviation(synonym: str, primary_name: str) -> bool:
     letters = re.sub(r"[^A-Za-z]", "", synonym)
     primary_letters = re.sub(r"[^A-Za-z]", "", primary_name)
@@ -286,6 +299,10 @@ def build_title_inputs(
     titles: list[TitleInput] = []
     for record in records:
         authors = title_report.author_names(record)
+        raw_authors = record.get("authors") or []
+        first_affiliation = ""
+        if raw_authors:
+            first_affiliation = title_report.clean_cell((raw_authors[0] or {}).get("affiliation"))
         title = record.get("title_text") or ""
         chembl_drugs = tuple(title_report.find_drugs(title, patterns))
         titles.append(
@@ -298,6 +315,7 @@ def build_title_inputs(
                 asco_url=str(record.get("asco_url") or ""),
                 journal_citation=str(record.get("journal_citation") or ""),
                 chembl_drugs=chembl_drugs,
+                first_author_affiliation=first_affiliation,
             )
         )
     return titles
@@ -317,6 +335,7 @@ def batch_cache_key(batch: list[TitleInput], model: str) -> str:
                 "presentation_id": item.presentation_id,
                 "abstract_number": item.abstract_number,
                 "title": item.title,
+                "first_author_affiliation": item.first_author_affiliation,
                 "chembl_drugs": list(item.chembl_drugs),
             }
             for item in batch
@@ -355,9 +374,17 @@ def response_schema() -> dict[str, Any]:
         "properties": {
             "presentation_id": {"type": "string"},
             "target_cancer": {"type": "string"},
+            "author_is_commercial": {"type": "boolean"},
+            "drug_use_context": {"type": "string", "enum": ["interventional", "other", "ambiguous"]},
             "mentions": {"type": "array", "items": mention_schema},
         },
-        "required": ["presentation_id", "target_cancer", "mentions"],
+        "required": [
+            "presentation_id",
+            "target_cancer",
+            "author_is_commercial",
+            "drug_use_context",
+            "mentions",
+        ],
     }
     return {
         "type": "object",
@@ -387,6 +414,14 @@ def system_prompt() -> str:
         "For each title, extract target_cancer as any explicit cancer or disease mention in the title, regardless of "
         "whether the title describes a clinical study, biomarker analysis, subgroup analysis, or other abstract type. "
         "Preserve literal title text and abbreviations such as NSCLC. Use 'NA' only if no cancer type is stated. "
+        "Also set title-level author_is_commercial from first_author_affiliation only: true for an apparent drug, "
+        "biotech, device, diagnostic, contract research, or other commercial company; false for clinical sites, "
+        "hospitals, universities, cancer centers, cooperative groups, public institutions, or when commercial evidence "
+        "is absent. Set title-level drug_use_context to interventional when the title context suggests treating, "
+        "controlling, curing, or otherwise directly treating the cancer; other for supportive care, symptom management, "
+        "nutrition, prevention, diagnostics, toxicity mitigation, pharmacokinetics without treatment intent, or similar "
+        "non-treatment uses; ambiguous when the title is insufficient or mixed. Keep these title-level fields separate "
+        "from mentions. "
         "If a specific drug is immediately followed by parenthetical alternative names, return those alternatives in "
         "synonyms only when they look like codes, brand names, INNs, or alternate drug names. Split obvious delimiters "
         "such as slash, comma, semicolon, or 'or'. Do not include mere abbreviations of a single drug name as synonyms, "
@@ -402,6 +437,8 @@ def user_prompt(batch: list[TitleInput]) -> str:
             "presentation_id": item.presentation_id,
             "abstract_number": item.abstract_number,
             "title": item.title,
+            "first_author": item.first_author,
+            "first_author_affiliation": item.first_author_affiliation,
             "chembl_drugs_already_found": list(item.chembl_drugs),
         }
         for item in batch
@@ -412,6 +449,8 @@ def user_prompt(batch: list[TitleInput]) -> str:
         "the calling code will subtract those later. Use the exact title text for span_text. "
         "For each mention, set drug_type to a title-supported drug type or 'NA'. For each title, set target_cancer to "
         "any literal cancer/disease text present in the title, or 'NA' only if no cancer type is stated. "
+        "For each title, set author_is_commercial from first_author_affiliation and set drug_use_context as a "
+        "best-effort title-level classification. "
         "Return no mention for class-only or modality-only language. If a title says only a class such as "
         "'CDK4/6 inhibitors' or 'CAR T-cell therapy', return an empty mentions list for that phrase. "
         "When a drug has parenthetical alternatives, keep the primary drug in normalized_name and put valid "
@@ -528,6 +567,8 @@ def parse_title_annotations(payload: dict[str, Any], batch: list[TitleInput]) ->
         annotations[presentation_id] = TitleAnnotation(
             presentation_id=presentation_id,
             target_cancer=target_cancer,
+            author_is_commercial=bool(title_result.get("author_is_commercial")),
+            drug_use_context=clean_drug_use_context(title_result.get("drug_use_context")),
         )
     return annotations
 
@@ -622,12 +663,16 @@ def create_schema(connection: sqlite3.Connection) -> None:
             run_id INTEGER NOT NULL,
             presentation_id TEXT NOT NULL,
             target_cancer TEXT NOT NULL DEFAULT 'NA',
+            author_is_commercial INTEGER NOT NULL DEFAULT 0,
+            drug_use_context TEXT NOT NULL DEFAULT 'ambiguous',
             PRIMARY KEY (run_id, presentation_id)
         );
         """
     )
     ensure_column(connection, "drug_mentions", "synonyms_json", "TEXT NOT NULL DEFAULT '[]'")
     ensure_column(connection, "drug_mentions", "drug_type", "TEXT NOT NULL DEFAULT 'NA'")
+    ensure_column(connection, "title_annotations", "author_is_commercial", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(connection, "title_annotations", "drug_use_context", "TEXT NOT NULL DEFAULT 'ambiguous'")
 
 
 def ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -710,18 +755,31 @@ def write_title_annotations(
 ) -> None:
     connection.executemany(
         """
-        INSERT OR REPLACE INTO title_annotations (run_id, presentation_id, target_cancer)
-        VALUES (?, ?, ?)
+        INSERT OR REPLACE INTO title_annotations
+            (run_id, presentation_id, target_cancer, author_is_commercial, drug_use_context)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        [(run_id, item.presentation_id, item.target_cancer or "NA") for item in annotations],
+        [
+            (
+                run_id,
+                item.presentation_id,
+                item.target_cancer or "NA",
+                int(item.author_is_commercial),
+                clean_drug_use_context(item.drug_use_context),
+            )
+            for item in annotations
+        ],
     )
 
 
 def load_title_annotations(connection: sqlite3.Connection, run_id: int) -> dict[str, TitleAnnotation]:
     try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(title_annotations)")}
+        commercial_expr = "author_is_commercial" if "author_is_commercial" in columns else "0 AS author_is_commercial"
+        context_expr = "drug_use_context" if "drug_use_context" in columns else "'ambiguous' AS drug_use_context"
         rows = connection.execute(
-            """
-            SELECT presentation_id, target_cancer
+            f"""
+            SELECT presentation_id, target_cancer, {commercial_expr}, {context_expr}
             FROM title_annotations
             WHERE run_id = ?
             """,
@@ -730,7 +788,12 @@ def load_title_annotations(connection: sqlite3.Connection, run_id: int) -> dict[
     except sqlite3.OperationalError:
         return {}
     return {
-        str(row[0] or ""): TitleAnnotation(str(row[0] or ""), clean_optional_label(row[1]))
+        str(row[0] or ""): TitleAnnotation(
+            str(row[0] or ""),
+            clean_optional_label(row[1]),
+            bool(row[2]),
+            clean_drug_use_context(row[3]),
+        )
         for row in rows
         if str(row[0] or "")
     }
@@ -774,12 +837,14 @@ def build_rows(
         all_llm = unique_display_names(item.normalized_name for item in title_mentions)
         synonym_display = format_synonyms(title_mentions)
         drug_type_display = format_drug_types(title_mentions)
-        target_cancer = annotations.get(title.presentation_id, TitleAnnotation(title.presentation_id)).target_cancer
+        annotation = annotations.get(title.presentation_id, TitleAnnotation(title.presentation_id))
         rows.append(
             {
                 "abstract_number": title.abstract_number,
                 "title": title.title,
-                "target_cancer": target_cancer,
+                "target_cancer": annotation.target_cancer,
+                "author_is_commercial": annotation.author_is_commercial,
+                "drug_use_context": annotation.drug_use_context,
                 "first_author": title.first_author,
                 "other_authors": title.other_authors,
                 "chembl_drugs": "; ".join(title.chembl_drugs),

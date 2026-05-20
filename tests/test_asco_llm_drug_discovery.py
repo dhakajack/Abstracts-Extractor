@@ -77,6 +77,8 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                 {
                     "presentation_id": "p1a",
                     "target_cancer": "NSCLC",
+                    "author_is_commercial": True,
+                    "drug_use_context": "interventional",
                     "mentions": [
                         {
                             "span_text": "tipimab",
@@ -107,7 +109,11 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
 
         self.assertEqual([mention.drug_type for mention in mentions], ["monoclonal antibody", "VEGFR-receptor inhibitor"])
         self.assertEqual(annotations["p1a"].target_cancer, "NSCLC")
+        self.assertTrue(annotations["p1a"].author_is_commercial)
+        self.assertEqual(annotations["p1a"].drug_use_context, "interventional")
         self.assertEqual(rows[0]["target_cancer"], "NSCLC")
+        self.assertTrue(rows[0]["author_is_commercial"])
+        self.assertEqual(rows[0]["drug_use_context"], "interventional")
         self.assertEqual(rows[0]["llm_drug_types"], "tipimab: monoclonal antibody | fusumib: VEGFR-receptor inhibitor")
 
     def test_suffix_only_type_does_not_infer_drug_type_but_cancer_is_extracted(self):
@@ -128,6 +134,8 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                 {
                     "presentation_id": "p1b",
                     "target_cancer": "NA",
+                    "author_is_commercial": False,
+                    "drug_use_context": "other",
                     "mentions": [
                         {
                             "span_text": "tipimab",
@@ -148,6 +156,32 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
 
         self.assertEqual(mentions[0].drug_type, "NA")
         self.assertEqual(annotations["p1b"].target_cancer, "NSCLC")
+        self.assertFalse(annotations["p1b"].author_is_commercial)
+        self.assertEqual(annotations["p1b"].drug_use_context, "other")
+
+    def test_title_annotation_defaults_and_context_validation(self):
+        batch = [
+            llm.TitleInput("p1c", "1", "Safety analysis of ABC-123 in lung cancer", "", "", "", "", ()),
+            llm.TitleInput("p1d", "2", "Study of XYZ-001", "", "", "", "", ()),
+        ]
+        payload = {
+            "titles": [
+                {
+                    "presentation_id": "p1c",
+                    "target_cancer": "lung cancer",
+                    "author_is_commercial": False,
+                    "drug_use_context": "diagnostic",
+                    "mentions": [],
+                }
+            ]
+        }
+
+        annotations = llm.parse_title_annotations(payload, batch)
+
+        self.assertEqual(annotations["p1c"].drug_use_context, "ambiguous")
+        self.assertFalse(annotations["p1c"].author_is_commercial)
+        self.assertEqual(annotations["p1d"].target_cancer, "NA")
+        self.assertEqual(annotations["p1d"].drug_use_context, "ambiguous")
 
     def test_target_cancer_fallback_extracts_explicit_cancer_phrases(self):
         cases = [
@@ -214,7 +248,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                 "presentation_id": "p3",
                 "abstract_number": "3",
                 "title_text": "Study of ABT-199 and XYZ-001",
-                "authors": [{"name": "First A"}, {"name": "Second B"}],
+                "authors": [{"name": "First A", "affiliation": "Example Biotech, Boston, MA"}, {"name": "Second B"}],
             }
         ]
         patterns = report.compile_drug_patterns([report.DrugEntry("venetoclax", ("ABT-199",))])
@@ -223,6 +257,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
 
         self.assertEqual(titles[0].chembl_drugs, ("venetoclax",))
         self.assertEqual(titles[0].first_author, "First A")
+        self.assertEqual(titles[0].first_author_affiliation, "Example Biotech, Boston, MA")
         self.assertEqual(titles[0].other_authors, "Second B")
 
     def test_sqlite_schema_stores_run_batch_and_mentions(self):
@@ -252,18 +287,25 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                 run_id = llm.start_run(connection, args)
                 llm.write_batch_status(connection, run_id, "abc", "gpt-5-mini", "ok", 1, cache_path)
                 llm.write_mentions(connection, run_id, [mention])
-                llm.write_title_annotations(connection, run_id, [llm.TitleAnnotation("p4", "NSCLC")])
+                llm.write_title_annotations(
+                    connection,
+                    run_id,
+                    [llm.TitleAnnotation("p4", "NSCLC", True, "interventional")],
+                )
                 stored = connection.execute(
                     "select normalized_name, match_category, synonyms_json, drug_type from drug_mentions where run_id = ?",
                     (run_id,),
                 ).fetchone()
                 annotation = connection.execute(
-                    "select target_cancer from title_annotations where run_id = ? and presentation_id = 'p4'",
+                    "select target_cancer, author_is_commercial, drug_use_context from title_annotations where run_id = ? and presentation_id = 'p4'",
                     (run_id,),
                 ).fetchone()
+                loaded_annotations = llm.load_title_annotations(connection, run_id)
 
         self.assertEqual(stored, ("XYZ-001", "llm_only", '["ABC-123"]', "small molecule inhibitor"))
-        self.assertEqual(annotation, ("NSCLC",))
+        self.assertEqual(annotation, ("NSCLC", 1, "interventional"))
+        self.assertTrue(loaded_annotations["p4"].author_is_commercial)
+        self.assertEqual(loaded_annotations["p4"].drug_use_context, "interventional")
 
     def test_resume_uses_cache_without_calling_openai(self):
         batch = [
@@ -306,6 +348,8 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
 
         self.assertIn("drug_type", mention_columns)
         self.assertIn("target_cancer", annotation_columns)
+        self.assertIn("author_is_commercial", annotation_columns)
+        self.assertIn("drug_use_context", annotation_columns)
 
     def test_parenthetical_codes_are_stored_as_synonyms(self):
         batch = [
