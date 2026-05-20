@@ -83,6 +83,14 @@ CANADA_SUBDIVISION_SUFFIXES = frozenset(
     subdivision.code.split("-")[-1].upper() for subdivision in pycountry.subdivisions.get(country_code="CA")
 )
 
+LATE_PHASE_TITLE_RE = re.compile(
+    r"\bphase\s+("
+    r"(?:3|iii)[ab]?\b|"
+    r"(?:2|ii)\s*(?:/|[-\u2010-\u2015]|\bto\b)\s*(?:3|iii)[ab]?\b"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def parse_phase(value: str | None) -> float | None:
     value = title_report.clean_cell(value)
@@ -106,6 +114,10 @@ def early_tier_for_phase(value: str | None) -> tuple[str, str] | None:
     if phase == 2:
         return ("phase_2_or_mixed", "ChEMBL max_phase is 2, which can include phase 2 and some mixed phase 2/3 cases")
     return None
+
+
+def is_late_phase_title(title: str | None) -> bool:
+    return bool(LATE_PHASE_TITLE_RE.search(title_report.clean_cell(title)))
 
 
 def author_last_first(name: str) -> str:
@@ -370,9 +382,12 @@ def build_rows(
     patterns = title_report.compile_drug_patterns(drug_entries)
     rows: list[dict[str, Any]] = []
     for record in records:
+        title = record.get("title_text") or ""
+        if is_late_phase_title(title):
+            continue
         presentation_id = str(record.get("presentation_id") or "")
         author = first_author(record)
-        chembl_drugs = title_report.find_drugs(record.get("title_text") or "", patterns)
+        chembl_drugs = title_report.find_drugs(title, patterns)
         llm_only = [
             mention
             for mention in llm_mentions.get(presentation_id, [])
@@ -464,6 +479,22 @@ def unique_names(names: Iterable[str]) -> list[str]:
     return found
 
 
+def display_drug_type(value: str | None) -> str:
+    cleaned = title_report.clean_cell(value)
+    if not cleaned or cleaned.casefold() == "na":
+        return "investigational agent"
+    return cleaned
+
+
+def display_target_cancer(value: str | None) -> str:
+    cleaned = title_report.clean_cell(value)
+    if not cleaned or cleaned.casefold() == "na":
+        return "cancer"
+    if cleaned.casefold() == "solid tumor":
+        return "solid tumors"
+    return cleaned
+
+
 def make_row(
     *,
     record: dict[str, Any],
@@ -496,8 +527,8 @@ def make_row(
         "early_development_reason": reason,
         "chembl_id": chembl_id,
         "chembl_max_phase": chembl_max_phase,
-        "drug_type": drug_type or "NA",
-        "target_cancer": target_cancer or "NA",
+        "drug_type": display_drug_type(drug_type),
+        "target_cancer": display_target_cancer(target_cancer),
         "llm_synonyms": llm_synonyms,
         "llm_confidence": llm_confidence,
         "llm_reason": llm_reason,

@@ -31,6 +31,41 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertIsNone(early.early_tier_for_phase("4"))
         self.assertIsNone(early.early_tier_for_phase("4.0"))
 
+    def test_late_phase_title_detection(self):
+        excluded = [
+            "Phase 3 study of DrugA in lung cancer.",
+            "PHASE 3A study of DrugA.",
+            "A phase 3b randomized trial.",
+            "A phase III study of DrugA.",
+            "A phase IIIa study of DrugA.",
+            "A phase IIIb study of DrugA.",
+            "A phase 2/3 study of DrugA.",
+            "A phase 2 / 3 study of DrugA.",
+            "A phase 2-3 study of DrugA.",
+            "A phase 2\u20133 study of DrugA.",
+            "A phase 2 to 3 study of DrugA.",
+            "A phase II/III study of DrugA.",
+            "A phase II / III study of DrugA.",
+            "A phase II-III study of DrugA.",
+            "A phase II\u2013III study of DrugA.",
+            "A phase II to III study of DrugA.",
+        ]
+        allowed = [
+            "Phase 1 study of DrugA.",
+            "Phase 1/2 study of DrugA.",
+            "Phase 2 study of DrugA.",
+            "Phase 2a study of DrugA.",
+            "Phase II study of DrugA.",
+            "Study of DrugA after prior phase 2a therapy.",
+        ]
+
+        for title in excluded:
+            with self.subTest(title=title):
+                self.assertTrue(early.is_late_phase_title(title))
+        for title in allowed:
+            with self.subTest(title=title):
+                self.assertFalse(early.is_late_phase_title(title))
+
     def test_author_last_first_formatting(self):
         self.assertEqual(early.author_last_first("Nicole Metri"), "Metri, Nicole")
         self.assertEqual(early.author_last_first("John Q. Public Jr."), "Public, John Q., Jr.")
@@ -198,8 +233,50 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(rows[-1]["first_author_country"], "")
         self.assertEqual(rows[-1]["first_author_country_iso3"], "")
         self.assertEqual(rows[-1]["first_author_country_source"], "unresolved")
-        self.assertEqual(rows[-1]["drug_type"], "NA")
-        self.assertEqual(rows[-1]["target_cancer"], "NA")
+        self.assertEqual([row["drug_type"] for row in rows], [
+            "investigational agent",
+            "investigational agent",
+            "investigational agent",
+            "investigational agent",
+        ])
+        self.assertEqual([row["target_cancer"] for row in rows], ["cancer", "cancer", "cancer", "cancer"])
+
+    def test_display_target_cancer_normalizes_report_output(self):
+        cases = {
+            "": "cancer",
+            None: "cancer",
+            "NA": "cancer",
+            "solid tumor": "solid tumors",
+            "Solid Tumor": "solid tumors",
+            "solid tumors": "solid tumors",
+            "advanced solid tumors": "advanced solid tumors",
+            "advanced solid tumor": "advanced solid tumor",
+            "NSCLC": "NSCLC",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(early.display_target_cancer(value), expected)
+
+    def test_build_rows_excludes_late_phase_title(self):
+        records = [
+            {
+                "presentation_id": "p3",
+                "abstract_number": "3001",
+                "title_text": "Phase II/III study of DrugA and XYZ-001 in breast cancer.",
+                "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
+            }
+        ]
+        drug_entries = [title_report.DrugEntry("DrugA", ())]
+        metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
+        llm_mentions = {
+            "p3": [
+                early.LlmOnlyMention("p3", "XYZ-001", (), "high", "specific development code"),
+            ]
+        }
+
+        rows = early.build_rows(records, drug_entries, metadata, llm_mentions)
+
+        self.assertEqual(rows, [])
 
     def test_build_rows_propagates_llm_drug_type_and_target_cancer(self):
         records = [
