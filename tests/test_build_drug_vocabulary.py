@@ -152,6 +152,30 @@ class BuildDrugVocabularyTest(unittest.TestCase):
         self.assertEqual(row.exclusion_reason, "non-oncology supportive/other; anticoagulant")
         self.assertEqual(row.matching_aliases, [])
 
+    def test_drug_blocklist_marks_bortezomib_record_and_aliases_unmatchable(self):
+        row = vocab.build_vocabulary_row(
+            "CHEMBL5315122",
+            {
+                "pref_name": "BORTEZOMIB D-MANNITOL",
+                "max_phase": 4,
+                "molecule_synonyms": [
+                    {"molecule_synonym": "Bortezomib", "syn_type": "INN"},
+                    {"molecule_synonym": "Velcade", "syn_type": "TRADE_NAME"},
+                ],
+            },
+            [{"efo_term": "multiple myeloma"}],
+            drug_blocklist={
+                "chembl5315122": "established/non-target outreach drug; manual review",
+                "bortezomib": "established/non-target outreach drug; manual review",
+                "velcade": "established/non-target outreach drug; manual review",
+            },
+        )
+
+        self.assertIsNotNone(row)
+        self.assertFalse(row.include_for_matching)
+        self.assertEqual(row.exclusion_reason, "established/non-target outreach drug; manual review")
+        self.assertEqual(row.matching_aliases, [])
+
     def test_canonical_biology_targets_are_unmatchable(self):
         examples = [
             "PROGRAMMED CELL DEATH 1 LIGAND 1",

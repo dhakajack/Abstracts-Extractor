@@ -3,9 +3,12 @@ TODO
 - Early in the pipeline, filter out titles that contain "phase 3".
 - For tumor indications, add a post-processing tweak to normalize "solid tumor" to "solid tumors".
 - For a given title, suppress listings for both a drug and its synonym.
-- Suppress drug name bortezomib.
 - Add biology block for "toll-like receptor #" terms.
-- Suppress drug name BCG.
 - Add biology block for LYMPHOCYTE ACTIVATION GENE 3 PROTEIN.
 - Consider allowing the LLM to look up drug type when drug type is not known from the title.
 - Have the LLM flag whether the topic is interventional versus diagnostic, prophylactic, prevention, symptom/toxicity mitigation, or supportive care (for example appetite or mood).
+- In personalized-letter output, show "investigational agent" instead of "NA" when the drug name is unknown.
+- In personalized-letter output, show "cancer" instead of "NA" when the cancer type is unknown.
+- When multiple Citeline investigators match the same author name, use geographic and site/affiliation data to select the most likely match when possible.
+- Have the LLM classify whether the investigator affiliation appears to be a company, clinical research site, or other institution type.
+- If a drug appears to be a radiopharmaceutical but no more specific drug type is identified, and it is not just an isotope, label the drug type as "targeted radionuclide".

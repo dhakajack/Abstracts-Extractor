@@ -245,7 +245,14 @@ class EarlyAuthorReportTest(unittest.TestCase):
             blocklist_path.write_text(
                 "chembl_id\tname\tcategory\treason\n"
                 "\tUNFRACTIONATED HEPARIN\tnon-oncology supportive/other\tAnticoagulant\n"
-                "\tNAB-PACLITAXEL\testablished/non-target outreach drug\tManual review\n",
+                "\tNAB-PACLITAXEL\testablished/non-target outreach drug\tManual review\n"
+                "\tBORTEZOMIB\testablished/non-target outreach drug\tManual review\n"
+                "\tVELCADE\testablished/non-target outreach drug\tManual review\n"
+                "\tBCG\testablished/non-target outreach drug\tManual review\n"
+                "\tBACILLUS CALMETTE-GUERIN\testablished/non-target outreach drug\tManual review\n"
+                "\tBACILLUS CALMETTE GUERIN\testablished/non-target outreach drug\tManual review\n"
+                "\tBACILLE CALMETTE-GUERIN\testablished/non-target outreach drug\tManual review\n"
+                "\tBACILLE CALMETTE-GUÉRIN\testablished/non-target outreach drug\tManual review\n",
                 encoding="utf-8",
             )
             with sqlite3.connect(db_path) as connection:
@@ -275,6 +282,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertIn("unsafealias", blocked)
         self.assertIn("unfractionatedheparin", blocked)
         self.assertIn("nabpaclitaxel", blocked)
+        self.assertIn("bortezomib", blocked)
+        self.assertIn("velcade", blocked)
+        self.assertIn("bcg", blocked)
+        self.assertIn("bacilluscalmetteguerin", blocked)
+        self.assertIn("bacillecalmetteguerin", blocked)
 
     def test_build_rows_suppresses_component_rows_inside_compound_drug_name(self):
         records = [
