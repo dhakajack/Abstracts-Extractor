@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge uniquely matched Citeline investigator emails into an ASCO workbook."""
+"""Merge matched Citeline investigator emails into an ASCO workbook."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ import argparse
 import copy
 import re
 import sys
-import unicodedata
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+
+import investigator_matcher as matcher
 
 
 OUTPUT_COLUMNS = [
@@ -19,19 +19,16 @@ OUTPUT_COLUMNS = [
     "citeline_candidate_count",
     "citeline_candidate_names",
     "citeline_candidate_organizations",
+    "citeline_selected_name",
+    "citeline_selected_organization",
+    "citeline_selected_location",
+    "citeline_match_reason",
+    "citeline_match_warnings",
 ]
 
 
-@dataclass(frozen=True)
-class CitelineRecord:
-    name_key: str
-    display_name: str
-    email: str
-    organization: str
-
-
 def clean_cell(value: Any) -> str:
-    return str(value or "").strip()
+    return matcher.clean_cell(value)
 
 
 def normalized_header(value: Any) -> str:
@@ -39,18 +36,11 @@ def normalized_header(value: Any) -> str:
 
 
 def normalize_person_name(value: str) -> str:
-    value = clean_cell(value)
-    if "," in value:
-        left, right = value.split(",", 1)
-        value = f"{right.strip()} {left.strip()}"
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(character for character in value if not unicodedata.combining(character))
-    value = re.sub(r"[^A-Za-z0-9]+", " ", value)
-    return " ".join(value.casefold().split())
+    return matcher.normalize_person_name(value)
 
 
 def compact_key(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", normalize_person_name(value))
+    return matcher.compact_key(value)
 
 
 def first_present(row: tuple[Any, ...], columns: dict[str, int], candidates: Iterable[str]) -> str:
@@ -76,7 +66,7 @@ def find_column(columns: dict[str, int], candidates: Iterable[str], contains: It
     return None
 
 
-def load_citeline_records(path: Path) -> dict[str, list[CitelineRecord]]:
+def load_citeline_records(path: Path) -> tuple[dict[str, list[matcher.SourceInvestigator]], tuple[str, ...]]:
     try:
         from openpyxl import load_workbook
     except ImportError as exc:
@@ -88,7 +78,7 @@ def load_citeline_records(path: Path) -> dict[str, list[CitelineRecord]]:
     try:
         headers = list(next(rows))
     except StopIteration:
-        return {}
+        return {}, ("missing_source_name_fields",)
     columns = {normalized_header(value): index for index, value in enumerate(headers)}
 
     first_col = find_column(columns, ("firstname", "investigatorfirstname"))
@@ -99,52 +89,83 @@ def load_citeline_records(path: Path) -> dict[str, list[CitelineRecord]]:
         ("email", "emailaddress", "investigatoremail", "investigatoremailaddress", "primaryemail"),
         contains=("email",),
     )
-    org_col = find_column(
+    primary_org_col = find_column(
         columns,
         (
             "investigatorprimaryorganizationname",
-            "allaffiliatedsite",
-            "allaffiliations",
             "organizationname",
             "organization",
             "institution",
-            "site",
             "affiliation",
         ),
         contains=("affiliation", "organization", "institution"),
     )
-    if not full_col and not (first_col and last_col):
-        raise ValueError(f"{path} must contain investigator full name or first/last name columns")
+    all_sites_col = find_column(columns, ("allaffiliatedsite", "allaffiliations", "allaffiliatedsites"))
+    parent_org_col = find_column(
+        columns,
+        (
+            "investigatorprimaryorganizationsparentorganizationname",
+            "primaryorganizationparentorganizationname",
+            "parentorganizationname",
+        ),
+        contains=("parentorganization",),
+    )
+    country_col = find_column(columns, ("investigatorcountry", "country"))
+    subdivision_col = find_column(columns, ("investigatorstate", "state", "province", "region"))
+    city_col = find_column(columns, ("investigatorcity", "city"))
 
-    by_key: dict[str, list[CitelineRecord]] = {}
+    warnings: list[str] = []
+    if not full_col and not (first_col and last_col):
+        warnings.append("missing_source_name_fields")
+    if not email_col:
+        warnings.append("missing_source_email")
+    if not country_col:
+        warnings.append("missing_source_country")
+    if not subdivision_col:
+        warnings.append("missing_source_subdivision")
+    if not (primary_org_col or all_sites_col or parent_org_col):
+        warnings.append("missing_source_organization")
+
+    by_key: dict[str, list[matcher.SourceInvestigator]] = {}
+    if "missing_source_name_fields" in warnings:
+        return by_key, tuple(warnings)
     for row in rows:
         first = clean_cell(row[columns[first_col]]) if first_col and columns[first_col] < len(row) else ""
         last = clean_cell(row[columns[last_col]]) if last_col and columns[last_col] < len(row) else ""
         full = clean_cell(row[columns[full_col]]) if full_col and columns[full_col] < len(row) else ""
         display = full or " ".join(part for part in (first, last) if part)
         email = clean_cell(row[columns[email_col]]) if email_col and columns[email_col] < len(row) else ""
-        organization = clean_cell(row[columns[org_col]]) if org_col and columns[org_col] < len(row) else ""
+        organizations = tuple(
+            value
+            for value in (
+                first_present(row, columns, [candidate for candidate in (primary_org_col,) if candidate]),
+                first_present(row, columns, [candidate for candidate in (parent_org_col,) if candidate]),
+                first_present(row, columns, [candidate for candidate in (all_sites_col,) if candidate]),
+            )
+            if value
+        )
+        country = clean_cell(row[columns[country_col]]) if country_col and columns[country_col] < len(row) else ""
+        subdivision = (
+            clean_cell(row[columns[subdivision_col]]) if subdivision_col and columns[subdivision_col] < len(row) else ""
+        )
+        city = clean_cell(row[columns[city_col]]) if city_col and columns[city_col] < len(row) else ""
+        record = matcher.SourceInvestigator(
+            source_name=display,
+            email=email,
+            country=country,
+            subdivision=subdivision,
+            city=city,
+            organizations=organizations,
+            metadata={"source": "citeline"},
+        )
 
         keys = {compact_key(display)}
         if first or last:
             keys.add(compact_key(" ".join(part for part in (first, last) if part)))
         keys.discard("")
         for key in keys:
-            by_key.setdefault(key, []).append(
-                CitelineRecord(name_key=key, display_name=display, email=email, organization=organization)
-            )
-    return by_key
-
-
-def match_status(candidates: list[CitelineRecord]) -> tuple[str, str]:
-    if not candidates:
-        return ("no_match", "")
-    if len(candidates) > 1:
-        return ("multiple_matches", "")
-    email = candidates[0].email
-    if not email:
-        return ("matched_no_email", "")
-    return ("matched_email", email)
+            by_key.setdefault(key, []).append(record)
+    return by_key, tuple(warnings)
 
 
 def join_unique(values: Iterable[str], limit: int = 5) -> str:
@@ -162,6 +183,33 @@ def join_unique(values: Iterable[str], limit: int = 5) -> str:
     return " | ".join(found)
 
 
+def selected_organization(record: matcher.SourceInvestigator | None) -> str:
+    if not record:
+        return ""
+    return next((value for value in record.organizations if clean_cell(value)), "")
+
+
+def selected_location(record: matcher.SourceInvestigator | None) -> str:
+    if not record:
+        return ""
+    return ", ".join(part for part in (record.city, record.subdivision, record.country) if clean_cell(part))
+
+
+def query_from_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matcher.QueryInvestigator:
+    def value(column: str) -> str:
+        index = columns.get(column)
+        return clean_cell(sheet.cell(row=row_number, column=index).value) if index else ""
+
+    country = value("firstauthorcountry")
+    affiliation = value("firstauthoraffiliation")
+    return matcher.QueryInvestigator(
+        name=value("firstauthor"),
+        country=country,
+        affiliation=affiliation,
+        subdivision=matcher.infer_subdivision(affiliation, country),
+    )
+
+
 def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
     try:
         from openpyxl import load_workbook
@@ -169,7 +217,7 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
     except ImportError as exc:
         raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
 
-    citeline_records = load_citeline_records(citeline_export)
+    citeline_records, source_warnings = load_citeline_records(citeline_export)
     workbook = load_workbook(early_report)
     sheet = workbook.active
     headers = [cell.value for cell in sheet[1]]
@@ -184,17 +232,24 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
 
     matched_email_count = 0
     for row_number in range(2, sheet.max_row + 1):
-        author = clean_cell(sheet.cell(row=row_number, column=first_author_col).value)
-        candidates = citeline_records.get(compact_key(author), [])
-        status, email = match_status(candidates)
-        if status == "matched_email":
+        query = query_from_row(sheet, row_number, columns)
+        decision = matcher.match_investigator(query, citeline_records, source_warnings)
+        selected = decision.selected
+        if decision.status == "matched_email":
             matched_email_count += 1
         values = {
-            "citeline_email": email,
-            "citeline_match_status": status,
-            "citeline_candidate_count": len(candidates),
-            "citeline_candidate_names": join_unique(item.display_name for item in candidates),
-            "citeline_candidate_organizations": join_unique(item.organization for item in candidates),
+            "citeline_email": selected.email if selected else "",
+            "citeline_match_status": decision.status,
+            "citeline_candidate_count": len(decision.candidates),
+            "citeline_candidate_names": join_unique(item.source_name for item in decision.candidates),
+            "citeline_candidate_organizations": join_unique(
+                selected_organization(item) for item in decision.candidates
+            ),
+            "citeline_selected_name": selected.source_name if selected else "",
+            "citeline_selected_organization": selected_organization(selected),
+            "citeline_selected_location": selected_location(selected),
+            "citeline_match_reason": decision.reason,
+            "citeline_match_warnings": "; ".join(decision.warnings),
         }
         for offset, column in enumerate(OUTPUT_COLUMNS, start=len(headers) + 1):
             target = sheet.cell(row=row_number, column=offset, value=values[column])

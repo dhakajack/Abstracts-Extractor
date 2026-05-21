@@ -1,0 +1,9 @@
+2026/05/21-12:14:31.784 77da Reusing MANIFEST /home/jwelch/Projects/Abstracts/ASCO/data/asco_member/playwright_profile/Default/Local Storage/leveldb/MANIFEST-000001
+2026/05/21-12:14:31.788 77da Recovering log #4
+2026/05/21-12:14:31.790 77da Level-0 table #7: started
+2026/05/21-12:14:31.798 77da Level-0 table #7: 67516 bytes OK
+2026/05/21-12:14:31.799 77da Recovering log #6
+2026/05/21-12:14:31.800 77da Level-0 table #8: started
+2026/05/21-12:14:31.806 77da Level-0 table #8: 62476 bytes OK
+2026/05/21-12:14:31.812 77da Delete type=0 #4
+2026/05/21-12:14:31.812 77da Delete type=0 #6

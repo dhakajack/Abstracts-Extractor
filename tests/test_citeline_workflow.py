@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import citeline_merge_emails as merge
 import citeline_query_builder as query
+import investigator_matcher as matcher
 
 
 def write_workbook(path: Path, headers: list[str], rows: list[list[object]]) -> None:
@@ -19,6 +20,15 @@ def write_workbook(path: Path, headers: list[str], rows: list[list[object]]) -> 
     for row in rows:
         sheet.append(row)
     workbook.save(path)
+
+
+def read_workbook(path: Path) -> tuple[list[object], list[tuple[object, ...]]]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(path, read_only=True)
+    sheet = workbook.active
+    rows = list(sheet.iter_rows(values_only=True))
+    return list(rows[0]), rows[1:]
 
 
 class CitelineWorkflowTest(unittest.TestCase):
@@ -105,6 +115,220 @@ class CitelineWorkflowTest(unittest.TestCase):
 
     def test_name_normalization_handles_last_comma_first(self):
         self.assertEqual(merge.compact_key("Van Laethem, Jean-Luc"), merge.compact_key("Jean Luc Van Laethem"))
+
+    def test_generic_matcher_resolves_duplicate_by_country(self):
+        records = {
+            matcher.compact_key("Alice Smith"): [
+                matcher.SourceInvestigator("Alice Smith", email="us@example.test", country="United States"),
+                matcher.SourceInvestigator("Alice Smith", email="fr@example.test", country="France"),
+            ]
+        }
+
+        decision = matcher.match_investigator(matcher.QueryInvestigator("Alice Smith", country="France"), records)
+
+        self.assertEqual(decision.status, "matched_email")
+        self.assertEqual(decision.selected.email, "fr@example.test")
+        self.assertEqual(decision.reason, "country_unique")
+
+    def test_generic_matcher_resolves_duplicate_by_us_state(self):
+        records = {
+            matcher.compact_key("Alice Smith"): [
+                matcher.SourceInvestigator("Alice Smith", email="tx@example.test", country="United States", subdivision="Texas"),
+                matcher.SourceInvestigator(
+                    "Alice Smith", email="ny@example.test", country="United States", subdivision="New York"
+                ),
+            ]
+        }
+        query = matcher.QueryInvestigator(
+            "Alice Smith",
+            country="United States",
+            affiliation="MD Anderson Cancer Center, Houston, TX, USA",
+        )
+
+        decision = matcher.match_investigator(query, records)
+
+        self.assertEqual(decision.status, "matched_email")
+        self.assertEqual(decision.selected.email, "tx@example.test")
+        self.assertEqual(decision.reason, "country_state_unique")
+
+    def test_generic_matcher_resolves_duplicate_by_canadian_province_name(self):
+        records = {
+            matcher.compact_key("Alice Smith"): [
+                matcher.SourceInvestigator("Alice Smith", email="on@example.test", country="Canada", subdivision="Ontario"),
+                matcher.SourceInvestigator("Alice Smith", email="bc@example.test", country="Canada", subdivision="British Columbia"),
+            ]
+        }
+        query = matcher.QueryInvestigator(
+            "Alice Smith",
+            country="Canada",
+            affiliation="Princess Margaret Cancer Centre, Toronto, Ontario, Canada",
+        )
+
+        decision = matcher.match_investigator(query, records)
+
+        self.assertEqual(decision.status, "matched_email")
+        self.assertEqual(decision.selected.email, "on@example.test")
+        self.assertEqual(decision.reason, "country_state_unique")
+
+    def test_generic_matcher_resolves_duplicate_by_institution(self):
+        records = {
+            matcher.compact_key("Alice Smith"): [
+                matcher.SourceInvestigator(
+                    "Alice Smith",
+                    email="msk@example.test",
+                    country="United States",
+                    organizations=("Memorial Sloan Kettering Cancer Center",),
+                ),
+                matcher.SourceInvestigator(
+                    "Alice Smith",
+                    email="mayo@example.test",
+                    country="United States",
+                    organizations=("Mayo Clinic",),
+                ),
+            ]
+        }
+        query = matcher.QueryInvestigator(
+            "Alice Smith",
+            country="United States",
+            affiliation="Memorial Sloan Kettering Cancer Center, New York, USA",
+        )
+
+        decision = matcher.match_investigator(query, records)
+
+        self.assertEqual(decision.status, "matched_email")
+        self.assertEqual(decision.selected.email, "msk@example.test")
+        self.assertEqual(decision.reason, "institution_unique")
+
+    def test_generic_matcher_leaves_ambiguous_institution_scores_unresolved(self):
+        records = {
+            matcher.compact_key("Alice Smith"): [
+                matcher.SourceInvestigator(
+                    "Alice Smith",
+                    email="one@example.test",
+                    country="United States",
+                    organizations=("University Cancer Center East",),
+                ),
+                matcher.SourceInvestigator(
+                    "Alice Smith",
+                    email="two@example.test",
+                    country="United States",
+                    organizations=("University Cancer Center West",),
+                ),
+            ]
+        }
+        query = matcher.QueryInvestigator(
+            "Alice Smith",
+            country="United States",
+            affiliation="University Cancer Center, USA",
+        )
+
+        decision = matcher.match_investigator(query, records)
+
+        self.assertEqual(decision.status, "multiple_matches")
+        self.assertEqual(decision.selected, None)
+
+    def test_merge_resolves_duplicate_by_country_and_writes_audit_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            early_path = directory_path / "early.xlsx"
+            citeline_path = directory_path / "citeline.xlsx"
+            out_path = directory_path / "merged.xlsx"
+
+            write_workbook(
+                early_path,
+                ["first_author", "first_author_country", "first_author_affiliation"],
+                [["Alice Smith", "France", "Gustave Roussy, Villejuif, France"]],
+            )
+            write_workbook(
+                citeline_path,
+                [
+                    "Investigator Full Name",
+                    "Emails",
+                    "Investigator Country",
+                    "Investigator State",
+                    "Investigator Primary Organization Name",
+                ],
+                [
+                    ["Alice Smith", "alice.us@example.test", "United States", "Texas", "MD Anderson"],
+                    ["Alice Smith", "alice.fr@example.test", "France", "Ile-de-France", "Gustave Roussy"],
+                ],
+            )
+
+            matched = merge.merge_emails(early_path, citeline_path, out_path)
+            headers, rows = read_workbook(out_path)
+            row = rows[0]
+
+        self.assertEqual(matched, 1)
+        self.assertEqual(row[headers.index("citeline_email")], "alice.fr@example.test")
+        self.assertEqual(row[headers.index("citeline_match_status")], "matched_email")
+        self.assertEqual(row[headers.index("citeline_match_reason")], "country_unique")
+        self.assertEqual(row[headers.index("citeline_selected_organization")], "Gustave Roussy")
+
+    def test_merge_missing_optional_citeline_columns_warns_without_crashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            early_path = directory_path / "early.xlsx"
+            citeline_path = directory_path / "citeline.xlsx"
+            out_path = directory_path / "merged.xlsx"
+
+            write_workbook(
+                early_path,
+                ["first_author", "first_author_country", "first_author_affiliation"],
+                [["Alice Smith", "United States", "MD Anderson Cancer Center, Houston, TX, USA"]],
+            )
+            write_workbook(
+                citeline_path,
+                ["Investigator Full Name", "Emails"],
+                [["Alice Smith", "alice@example.test"]],
+            )
+
+            matched = merge.merge_emails(early_path, citeline_path, out_path)
+            headers, rows = read_workbook(out_path)
+            row = rows[0]
+
+        self.assertEqual(matched, 1)
+        self.assertEqual(row[headers.index("citeline_match_status")], "matched_email")
+        warnings = row[headers.index("citeline_match_warnings")]
+        self.assertIn("missing_source_country", warnings)
+        self.assertIn("missing_source_subdivision", warnings)
+        self.assertIn("missing_source_organization", warnings)
+
+    def test_merge_missing_citeline_email_column_matches_without_email(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            early_path = directory_path / "early.xlsx"
+            citeline_path = directory_path / "citeline.xlsx"
+            out_path = directory_path / "merged.xlsx"
+
+            write_workbook(early_path, ["first_author"], [["Alice Smith"]])
+            write_workbook(citeline_path, ["Investigator Full Name"], [["Alice Smith"]])
+
+            matched = merge.merge_emails(early_path, citeline_path, out_path)
+            headers, rows = read_workbook(out_path)
+            row = rows[0]
+
+        self.assertEqual(matched, 0)
+        self.assertEqual(row[headers.index("citeline_match_status")], "matched_no_email")
+        self.assertEqual(row[headers.index("citeline_email")], None)
+        self.assertIn("missing_source_email", row[headers.index("citeline_match_warnings")])
+
+    def test_merge_missing_citeline_name_fields_warns_without_crashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            early_path = directory_path / "early.xlsx"
+            citeline_path = directory_path / "citeline.xlsx"
+            out_path = directory_path / "merged.xlsx"
+
+            write_workbook(early_path, ["first_author"], [["Alice Smith"]])
+            write_workbook(citeline_path, ["Emails", "Investigator Country"], [["alice@example.test", "United States"]])
+
+            matched = merge.merge_emails(early_path, citeline_path, out_path)
+            headers, rows = read_workbook(out_path)
+            row = rows[0]
+
+        self.assertEqual(matched, 0)
+        self.assertEqual(row[headers.index("citeline_match_status")], "source_missing_name_fields")
+        self.assertIn("missing_source_name_fields", row[headers.index("citeline_match_warnings")])
 
 
 if __name__ == "__main__":

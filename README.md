@@ -312,6 +312,11 @@ First, smoke-test the extracted search names without opening Citeline:
   --dry-run
 ```
 
+Before running Citeline or ASCO member-directory lookups, filter the
+early-author workbook to remove authors from countries that are out of scope.
+This saves time later because both lookup steps search every remaining unique
+investigator name.
+
 Then run the supervised browser assistant. It opens a persistent local Chromium
 profile, lets you log in interactively, attempts to add
 `TA/Disease/Patient Segment = Oncology`, adds full first-author names to
@@ -326,9 +331,20 @@ where hardware acceleration is unreliable:
   --names-out data/citeline/asco_2026_early_author_search_names.tsv
 ```
 
-Use Citeline's native Export workflow and select all columns. Save the export
-under `data/citeline/`, then merge only perfect unique name matches back into
-the ASCO workbook:
+If using Citeline manually instead of the supervised browser assistant:
+
+1. In the early-author report, delete or filter out investigators from
+   countries that are out of scope.
+2. Copy the remaining investigator names from the early-author report.
+3. In Citeline SiteTrove, open the investigator search and select all
+   investigator names in the `Investigator All Names` input.
+4. Click the upload icon on that input field.
+5. Paste the copied investigator names.
+6. Run the search, then use Citeline's native Export workflow and select all
+   columns.
+
+Save the export under `data/citeline/`, then merge only perfect unique name
+matches back into the ASCO workbook:
 
 ```bash
 .venv/bin/python tools/citeline_merge_emails.py \
@@ -338,6 +354,34 @@ the ASCO workbook:
 ```
 
 The merge adds audit columns including `citeline_match_status`,
-`citeline_candidate_count`, and candidate names/organizations. Email addresses
-are filled only for one exact normalized name match with an email; no-match,
-multiple-match, and matched-without-email rows are left for manual review.
+`citeline_candidate_count`, candidate names/organizations, selected
+name/organization/location, `citeline_match_reason`, and
+`citeline_match_warnings`. Exact normalized name matching is still the first
+gate. When one name maps to multiple Citeline records, the merge can select a
+single high-confidence candidate using country, US state or Canadian
+province/territory, and conservative institution matching. If the Citeline
+export is missing optional location or organization fields, the merge does not
+crash; it records warnings and leaves unresolved ambiguous rows for manual
+review.
+
+To look up ASCO member-directory emails after Citeline matching, use the
+supervised ASCO myConnection workflow. It opens a persistent browser profile so
+you can log in and complete email-based two-factor authentication manually,
+then searches each unique first-author name, caches result HTML for resume, and
+uses the same high-precision name/location/institution matcher:
+
+```bash
+.venv/bin/python tools/asco_member_lookup.py \
+  --input data/asco_2026_annual_early_drug_authors_v5_with_citeline_emails.xlsx \
+  --out data/asco_2026_annual_early_drug_authors_v5_with_all_emails.xlsx \
+  --profile-dir data/asco_member/playwright_profile \
+  --cache-db data/asco_member/asco_member_lookup.sqlite
+```
+
+For a smoke test, add `--max-names 5`. The output preserves the Citeline
+columns and appends ASCO member-directory audit columns including
+`asco_member_email`, match status, candidate names/organizations, selected
+profile URL, reason, and warnings. It also adds `all_email_addresses`, which
+combines ASCO and Citeline email addresses, deduplicates them
+case-insensitively, and joins them with semicolons. ASCO addresses are listed
+first because they are expected to be fresher than Citeline emails.
