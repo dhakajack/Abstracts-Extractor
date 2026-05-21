@@ -385,3 +385,77 @@ profile URL, reason, and warnings. It also adds `all_email_addresses`, which
 combines ASCO and Citeline email addresses, deduplicates them
 case-insensitively, and joins them with semicolons. ASCO addresses are listed
 first because they are expected to be fresher than Citeline emails.
+
+### Outlook Booth Invitation Mail Merge
+
+After building the all-emails workbook, create booth-invitation drafts from a
+Windows Python environment. Outlook automation uses Windows COM, so this step
+must run on Windows rather than inside WSL. It uses your already signed-in
+desktop Outlook profile and does not require storing mailbox credentials in the
+project.
+
+Set up Windows Python once from PowerShell:
+
+```powershell
+py -m venv "$env:USERPROFILE\venvs\asco-mailmerge"
+& "$env:USERPROFILE\venvs\asco-mailmerge\Scripts\Activate.ps1"
+python -m pip install --upgrade pip
+python -m pip install openpyxl pywin32
+```
+
+The quoted `"$env:USERPROFILE\..."` form is intentional PowerShell syntax: it
+expands to your Windows home directory and handles paths safely. The leading
+`&` is PowerShell's call operator; it tells PowerShell to run the quoted
+activation script or Python executable as a command. After activation, your
+prompt should show something like `(asco-mailmerge)`. If PowerShell blocks the
+activation script with an execution-policy message, allow it for just the
+current shell and try activation again:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+& "$env:USERPROFILE\venvs\asco-mailmerge\Scripts\Activate.ps1"
+```
+
+Run the draft workflow from Windows PowerShell against the WSL checkout. Adjust
+the WSL distribution name if needed:
+
+```powershell
+cd "\\wsl.localhost\Ubuntu\home\jwelch\Projects\Abstracts\ASCO"
+
+& "$env:USERPROFILE\venvs\asco-mailmerge\Scripts\python.exe" tools\outlook_mail_merge.py draft `
+  --input data\asco_2026_annual_early_drug_authors_v5_with_all_emails.xlsx `
+  --out data\asco_2026_annual_early_drug_authors_v5_with_email_tracking.xlsx `
+  --template templates\asco_booth_invite_example.html `
+  --reply-to booth@example.com `
+  --max-rows 5
+```
+
+The `draft` action creates Outlook drafts only. It does not mark rows as sent.
+Review the drafts in Outlook, then send tracked drafts explicitly:
+
+```powershell
+& "$env:USERPROFILE\venvs\asco-mailmerge\Scripts\python.exe" tools\outlook_mail_merge.py send-drafts `
+  --input data\asco_2026_annual_early_drug_authors_v5_with_email_tracking.xlsx `
+  --out data\asco_2026_annual_early_drug_authors_v5_with_email_tracking_sent.xlsx
+```
+
+Templates use a header block and HTML body. Workbook columns can be inserted
+with `{{first_author}}`, `{{abstract_number}}`, or any other exact header name.
+Optional blocks are included only when the referenced value is present:
+
+```html
+Subject: Visit us at ASCO
+Template-Id: asco-booth-2026-v1
+Reply-To: booth@example.com
+
+<p>Dear {{first_author}},</p>
+{{#if abstract_number}}<p>We saw abstract {{abstract_number}}.</p>{{/if}}
+```
+
+The tool adds tracking columns such as `email_sent`, `email_status`,
+`email_to`, `email_reply_to`, `email_template_id`, `email_subject`,
+`email_draft_created_at`, `email_sent_at`, `email_outlook_entry_id`, and
+`email_error`. It sends or drafts at most one message per normalized recipient
+email address per run, skips blank email rows, and skips rows already marked
+sent. If an address bounces, edit `all_email_addresses`, clear the sent/status
+tracking fields for that row, and rerun `draft`.

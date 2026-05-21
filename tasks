@@ -1,7 +1,3 @@
 TODO
-- Have the LLM flag whether the topic is interventional versus diagnostic, prophylactic, prevention, symptom/toxicity mitigation, or supportive care (for example appetite or mood).
-- When multiple Citeline investigators match the same author name, use geographic and site/affiliation data to select the most likely match when possible.
-- Have the LLM classify whether the investigator affiliation appears to be a company, clinical research site, or other institution type.
 - clean up parts of the project related to back-compatability. 
 - clean up work files
-- 
