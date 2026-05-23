@@ -21,6 +21,7 @@ import build_drug_vocabulary as vocab
 
 
 OUTREACH_COLUMNS = [
+    "last_name",
     "first_author_last_first",
     "first_author_country",
     "first_author_affiliation",
@@ -154,6 +155,15 @@ def author_last_first(name: str) -> str:
     if suffix:
         value = f"{value}, {suffix}"
     return value
+
+
+def last_name_from_last_first(value: str) -> str:
+    cleaned = title_report.clean_cell(value)
+    if not cleaned:
+        return ""
+    if "," in cleaned:
+        return cleaned.split(",", 1)[0].strip()
+    return cleaned
 
 
 def first_author(record: dict[str, Any]) -> dict[str, str]:
@@ -684,8 +694,10 @@ def make_row(
     all_llm_only_drugs: str,
 ) -> dict[str, Any]:
     country, country_iso3, country_source = infer_country(author["affiliation"])
+    first_author_last_first = author_last_first(author["name"])
     return {
-        "first_author_last_first": author_last_first(author["name"]),
+        "last_name": last_name_from_last_first(first_author_last_first),
+        "first_author_last_first": first_author_last_first,
         "first_author": author["name"],
         "first_author_affiliation": author["affiliation"],
         "first_author_country": country,
@@ -734,6 +746,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
     widths_by_column = {
+        "last_name": 20,
         "first_author_last_first": 26,
         "first_author_country": 22,
         "first_author_affiliation": 45,

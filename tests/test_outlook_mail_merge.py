@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import sys
@@ -45,12 +46,21 @@ Reply-To: replies@example.test
 
 
 class FakeOutlookAdapter:
-    def __init__(self, fail_send: set[str] | None = None) -> None:
+    def __init__(self, fail_send: set[str] | None = None, fail_messages: dict[str, str] | None = None) -> None:
         self.drafts: list[dict[str, str]] = []
         self.sent: list[str] = []
         self.fail_send = fail_send or set()
+        self.fail_messages = fail_messages or {}
 
-    def create_draft(self, to: str, subject: str, body_html: str, reply_to: str = "", account: str = "") -> str:
+    def create_draft(
+        self,
+        to: str,
+        subject: str,
+        body_html: str,
+        reply_to: str = "",
+        account: str = "",
+        inline_images: tuple[merge.InlineImage, ...] = (),
+    ) -> str:
         entry_id = f"entry-{len(self.drafts) + 1}"
         self.drafts.append(
             {
@@ -60,11 +70,14 @@ class FakeOutlookAdapter:
                 "body_html": body_html,
                 "reply_to": reply_to,
                 "account": account,
+                "inline_images": inline_images,
             }
         )
         return entry_id
 
     def send_draft(self, entry_id: str) -> None:
+        if entry_id in self.fail_messages:
+            raise RuntimeError(self.fail_messages[entry_id])
         if entry_id in self.fail_send:
             raise RuntimeError("send failed")
         self.sent.append(entry_id)
@@ -134,6 +147,114 @@ class OutlookMailMergeTest(unittest.TestCase):
         self.assertEqual(row[headers.index("email_status")], "draft_created")
         self.assertEqual(row[headers.index("email_sent")], None)
         self.assertEqual(row[headers.index("email_outlook_entry_id")], "entry-1")
+
+    def test_draft_embeds_relative_local_image_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            out_path = directory_path / "out.xlsx"
+            template_path = directory_path / "template.html"
+            image_path = directory_path / "thx_logo.png"
+            image_path.write_bytes(b"fake png")
+            write_template(
+                template_path,
+                """Subject: Image test
+Template-Id: image-template-v1
+
+<p>Hello {{first_author}}</p>
+<img src="thx_logo.png" alt="logo" />
+<img src='thx_logo.png' />
+""",
+            )
+            write_workbook(input_path, ["first_author", "all_email_addresses"], [["Alice Smith", "alice@example.test"]])
+            adapter = FakeOutlookAdapter()
+
+            created = merge.draft_messages(input_path, out_path, template_path, adapter)
+
+        self.assertEqual(created, 1)
+        body = adapter.drafts[0]["body_html"]
+        self.assertIn('src="cid:thx_logo.png"', body)
+        self.assertIn("src='cid:thx_logo.png'", body)
+        self.assertEqual(adapter.drafts[0]["inline_images"], (merge.InlineImage(image_path.resolve(), "thx_logo.png"),))
+
+    def test_embed_local_images_leaves_existing_remote_cid_and_data_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template_path = Path(directory) / "template.html"
+            html = """
+            <img src="cid:already.png" />
+            <img src="https://example.test/logo.png" />
+            <img src="data:image/png;base64,abc" />
+            """
+
+            rewritten, images = merge.embed_local_images(html, template_path)
+
+        self.assertEqual(rewritten, html)
+        self.assertEqual(images, ())
+
+    def test_missing_local_image_records_draft_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            out_path = directory_path / "out.xlsx"
+            template_path = directory_path / "template.html"
+            write_template(
+                template_path,
+                """Subject: Missing image
+Template-Id: image-template-v1
+
+<img src="missing.png" />
+""",
+            )
+            write_workbook(input_path, ["first_author", "all_email_addresses"], [["Alice Smith", "alice@example.test"]])
+            adapter = FakeOutlookAdapter()
+
+            created = merge.draft_messages(input_path, out_path, template_path, adapter)
+            headers, rows = read_workbook(out_path)
+            row = rows[0]
+
+        self.assertEqual(created, 0)
+        self.assertEqual(adapter.drafts, [])
+        self.assertEqual(row[headers.index("email_status")], "draft_error")
+        self.assertIn("Template image not found", row[headers.index("email_error")])
+
+    def test_draft_uses_cached_formula_values_for_template_variables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            cached_path = directory_path / "cached.xlsx"
+            out_path = directory_path / "out.xlsx"
+            template_path = directory_path / "template.html"
+            write_template(
+                template_path,
+                """Subject: Hello Dr. {{last_name}}
+Template-Id: test-template-v1
+
+<p>Dear Dr. {{last_name}},</p>
+""",
+            )
+            write_workbook(
+                input_path,
+                ["first_author", "last_name", "all_email_addresses"],
+                [["Martin Wermke", '=TEXTBEFORE(A2," ")', "martin@example.test"]],
+            )
+            with zipfile.ZipFile(input_path, "r") as source, zipfile.ZipFile(cached_path, "w") as target:
+                for item in source.infolist():
+                    data = source.read(item.filename)
+                    if item.filename == "xl/worksheets/sheet1.xml":
+                        text = data.decode("utf-8")
+                        text = text.replace(
+                            '<c r="B2"><f>TEXTBEFORE(A2," ")</f><v /></c>',
+                            '<c r="B2" t="str"><f>TEXTBEFORE(A2," ")</f><v>Wermke</v></c>',
+                        )
+                        data = text.encode("utf-8")
+                    target.writestr(item, data)
+            adapter = FakeOutlookAdapter()
+
+            created = merge.draft_messages(cached_path, out_path, template_path, adapter)
+
+        self.assertEqual(created, 1)
+        self.assertEqual(adapter.drafts[0]["subject"], "Hello Dr. Wermke")
+        self.assertIn("Dear Dr. Wermke", adapter.drafts[0]["body_html"])
 
     def test_draft_skips_blank_duplicate_and_existing_sent_rows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -206,7 +327,7 @@ class OutlookMailMergeTest(unittest.TestCase):
             )
             adapter = FakeOutlookAdapter(fail_send={"entry-2"})
 
-            sent = merge.send_drafts(input_path, out_path, adapter)
+            sent = merge.send_drafts(input_path, out_path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
             headers, rows = read_workbook(out_path)
 
         self.assertEqual(sent, 1)
@@ -216,6 +337,115 @@ class OutlookMailMergeTest(unittest.TestCase):
         self.assertEqual(rows[1][headers.index("email_sent")], None)
         self.assertEqual(rows[1][headers.index("email_status")], "send_error")
         self.assertIn("send failed", rows[1][headers.index("email_error")])
+
+    def test_send_drafts_delays_between_successful_sends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            out_path = directory_path / "out.xlsx"
+            write_workbook(
+                input_path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [
+                    ["Alice Smith", "alice@example.test", "entry-1", ""],
+                    ["Bob Jones", "bob@example.test", "entry-2", ""],
+                ],
+            )
+            adapter = FakeOutlookAdapter()
+            delays: list[float] = []
+
+            result = merge.send_drafts(
+                input_path,
+                out_path,
+                adapter,
+                send_delay=10,
+                send_jitter=2,
+                sleeper=delays.append,
+                rng=FakeRandom(1.5),
+                progress_stream=None,
+            )
+
+        self.assertEqual(result.sent, 2)
+        self.assertEqual(adapter.sent, ["entry-1", "entry-2"])
+        self.assertEqual(delays, [11.5])
+
+    def test_send_drafts_zero_delay_skips_sleep(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            out_path = directory_path / "out.xlsx"
+            write_workbook(
+                input_path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [
+                    ["Alice Smith", "alice@example.test", "entry-1", ""],
+                    ["Bob Jones", "bob@example.test", "entry-2", ""],
+                ],
+            )
+            adapter = FakeOutlookAdapter()
+            delays: list[float] = []
+
+            result = merge.send_drafts(
+                input_path,
+                out_path,
+                adapter,
+                send_delay=0,
+                send_jitter=0,
+                sleeper=delays.append,
+                progress_stream=None,
+            )
+
+        self.assertEqual(result.sent, 2)
+        self.assertEqual(delays, [])
+
+    def test_send_drafts_annotates_inline_response_error_and_retries_unsent_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            first_out_path = directory_path / "first.xlsx"
+            second_out_path = directory_path / "second.xlsx"
+            write_workbook(
+                input_path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [
+                    ["Already Sent", "sent@example.test", "entry-sent", "TRUE"],
+                    ["Alice Smith", "alice@example.test", "entry-1", ""],
+                    ["Bob Jones", "bob@example.test", "entry-2", ""],
+                ],
+            )
+            adapter = FakeOutlookAdapter(
+                fail_messages={
+                    "entry-1": "This method can't be used with an inline response mail item.",
+                }
+            )
+
+            first = merge.send_drafts(input_path, first_out_path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
+            headers, rows = read_workbook(first_out_path)
+            retry_adapter = FakeOutlookAdapter()
+            second = merge.send_drafts(
+                first_out_path,
+                second_out_path,
+                retry_adapter,
+                send_delay=0,
+                send_jitter=0,
+                progress_stream=None,
+            )
+
+        self.assertEqual(first.sent, 1)
+        self.assertEqual(first.errors, 1)
+        self.assertEqual(adapter.sent, ["entry-2"])
+        self.assertEqual(rows[1][headers.index("email_status")], "send_error")
+        self.assertIn("Outlook inline response state", rows[1][headers.index("email_error")])
+        self.assertEqual(second.sent, 1)
+        self.assertEqual(retry_adapter.sent, ["entry-1"])
+
+
+class FakeRandom:
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def uniform(self, left: float, right: float) -> float:
+        return self.value
 
 
 if __name__ == "__main__":

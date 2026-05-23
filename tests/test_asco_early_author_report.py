@@ -14,6 +14,7 @@ import asco_title_report as title_report
 class EarlyAuthorReportTest(unittest.TestCase):
     def test_report_columns_put_outreach_fields_first_and_preserve_all_columns(self):
         expected_outreach_columns = [
+            "last_name",
             "first_author_last_first",
             "first_author_country",
             "first_author_affiliation",
@@ -45,7 +46,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "all_llm_only_drugs",
         }
 
-        self.assertEqual(early.REPORT_COLUMNS[:10], expected_outreach_columns)
+        self.assertEqual(early.REPORT_COLUMNS[:11], expected_outreach_columns)
         self.assertEqual(set(early.REPORT_COLUMNS), expected_all_columns)
         self.assertEqual(len(early.REPORT_COLUMNS), len(expected_all_columns))
 
@@ -53,6 +54,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         row = {column: "" for column in early.REPORT_COLUMNS}
         row.update(
             {
+                "last_name": "Author",
                 "first_author_last_first": "Author, First",
                 "first_author_country": "United States",
                 "first_author_affiliation": "Cancer Center",
@@ -76,15 +78,15 @@ class EarlyAuthorReportTest(unittest.TestCase):
 
         headers = [cell.value for cell in sheet[1]]
         self.assertEqual(headers, early.REPORT_COLUMNS)
-        for column_letter in "ABCDEFGHIJ":
+        for column_letter in "ABCDEFGHIJK":
             self.assertFalse(sheet.column_dimensions[column_letter].hidden)
             self.assertEqual(sheet.column_dimensions[column_letter].outlineLevel, 0)
-        diagnostic_group = sheet.column_dimensions["K"]
-        self.assertEqual(diagnostic_group.min, 11)
+        diagnostic_group = sheet.column_dimensions["L"]
+        self.assertEqual(diagnostic_group.min, 12)
         self.assertEqual(diagnostic_group.max, len(early.REPORT_COLUMNS))
         self.assertTrue(diagnostic_group.hidden)
         self.assertEqual(diagnostic_group.outlineLevel, 1)
-        self.assertTrue(sheet.column_dimensions["AA"].collapsed)
+        self.assertTrue(sheet.column_dimensions["AB"].collapsed)
 
     def test_phase_tiers(self):
         cases = {
@@ -145,6 +147,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(early.author_last_first("John Q. Public Jr."), "Public, John Q., Jr.")
         self.assertEqual(early.author_last_first("Madonna"), "Madonna")
         self.assertEqual(early.author_last_first("Garcia, Maria"), "Garcia, Maria")
+
+    def test_last_name_from_last_first(self):
+        self.assertEqual(early.last_name_from_last_first(early.author_last_first("Nicole Metri")), "Metri")
+        self.assertEqual(early.last_name_from_last_first(early.author_last_first("Madonna")), "Madonna")
+        self.assertEqual(early.last_name_from_last_first(early.author_last_first("Garcia, Maria")), "Garcia")
 
     def test_country_inference_from_author_affiliation(self):
         cases = [
@@ -309,6 +316,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "not_in_chembl_llm_only",
         ])
         self.assertEqual(rows[-1]["llm_synonyms"], "ALT-XYZ")
+        self.assertEqual(rows[-1]["last_name"], "Author")
         self.assertEqual(rows[-1]["first_author_last_first"], "Author, First")
         self.assertEqual(rows[-1]["first_author_country"], "")
         self.assertEqual(rows[-1]["first_author_country_iso3"], "")

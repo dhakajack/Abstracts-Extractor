@@ -431,13 +431,22 @@ cd "\\wsl.localhost\Ubuntu\home\jwelch\Projects\Abstracts\ASCO"
 ```
 
 The `draft` action creates Outlook drafts only. It does not mark rows as sent.
-Review the drafts in Outlook, then send tracked drafts explicitly:
+Review the drafts in Outlook, then send tracked drafts explicitly. Before
+sending, close open Outlook compose windows and avoid selecting/editing the
+draft being sent. By default, `send-drafts` sends one message at a time with a
+30-second delay plus up to 5 seconds of jitter between eligible drafts:
 
 ```powershell
 & "$env:USERPROFILE\venvs\asco-mailmerge\Scripts\python.exe" tools\outlook_mail_merge.py send-drafts `
   --input data\asco_2026_annual_early_drug_authors_v5_with_email_tracking.xlsx `
   --out data\asco_2026_annual_early_drug_authors_v5_with_email_tracking_sent.xlsx
 ```
+
+For a small test batch, add `--max-rows 5`. For a tiny controlled test where
+you do not want to wait between messages, add `--no-delay`. If Outlook reports
+an inline-response error for one row, close any open/selected draft compose
+pane and rerun `send-drafts`; rows already marked `email_sent` are skipped, and
+unsent rows with `send_error` are retried.
 
 Templates use a header block and HTML body. Workbook columns can be inserted
 with `{{first_author}}`, `{{abstract_number}}`, or any other exact header name.
@@ -451,6 +460,24 @@ Reply-To: booth@example.com
 <p>Dear {{first_author}},</p>
 {{#if abstract_number}}<p>We saw abstract {{abstract_number}}.</p>{{/if}}
 ```
+
+Local images in template HTML are embedded into Outlook drafts as inline
+attachments. Relative image paths are resolved relative to the template file,
+so `templates/asco_booth_invite_example2.html` can reference the logo beside it
+with:
+
+```html
+<img src="thx_logo.png" alt="Theradex Oncology" />
+```
+
+The draft tool rewrites local image references to `cid:` URLs internally.
+Existing `cid:`, `http:`, `https:`, and `data:` image sources are left as-is.
+
+Template variables are read from Excel's cached cell values. If a referenced
+cell contains a formula, open the workbook in Excel, let it calculate, and save
+it before running the draft tool. The tool can read Excel's saved formula
+result, but it cannot calculate formulas itself. For maximum predictability,
+populate template-variable columns with literal values before a large send.
 
 The tool adds tracking columns such as `email_sent`, `email_status`,
 `email_to`, `email_reply_to`, `email_template_id`, `email_subject`,

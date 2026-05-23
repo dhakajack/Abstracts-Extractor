@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import copy
 import html
+import random
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +30,12 @@ TRACKING_COLUMNS = [
     "email_error",
 ]
 TRUE_VALUES = {"1", "true", "yes", "y", "sent"}
+CID_PROPERTY = "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
+HIDDEN_ATTACHMENT_PROPERTY = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
+IMG_SRC_RE = re.compile(r"(<img\b[^>]*?\bsrc\s*=\s*)([\"'])([^\"']+)(\2)", re.IGNORECASE)
+PASSTHROUGH_IMAGE_SCHEMES = ("cid:", "http:", "https:", "data:")
+DEFAULT_SEND_DELAY_SECONDS = 30.0
+DEFAULT_SEND_JITTER_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,26 @@ class RenderedMessage:
     reply_to: str
 
 
+@dataclass(frozen=True)
+class InlineImage:
+    path: Path
+    content_id: str
+
+
+@dataclass(frozen=True)
+class SendResult:
+    sent: int = 0
+    errors: int = 0
+
+    def __int__(self) -> int:
+        return self.sent
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, int):
+            return self.sent == other
+        return super().__eq__(other)
+
+
 class OutlookAdapter(Protocol):
     def create_draft(
         self,
@@ -54,6 +82,7 @@ class OutlookAdapter(Protocol):
         body_html: str,
         reply_to: str = "",
         account: str = "",
+        inline_images: tuple[InlineImage, ...] = (),
     ) -> str:
         ...
 
@@ -80,6 +109,7 @@ class RealOutlookAdapter:
         body_html: str,
         reply_to: str = "",
         account: str = "",
+        inline_images: tuple[InlineImage, ...] = (),
     ) -> str:
         message = self.outlook.CreateItem(0)
         if account:
@@ -92,6 +122,14 @@ class RealOutlookAdapter:
         message.HTMLBody = body_html
         if reply_to:
             message.ReplyRecipients.Add(reply_to)
+        for image in inline_images:
+            attachment = message.Attachments.Add(str(image.path.resolve()))
+            accessor = attachment.PropertyAccessor
+            accessor.SetProperty(CID_PROPERTY, image.content_id)
+            try:
+                accessor.SetProperty(HIDDEN_ATTACHMENT_PROPERTY, True)
+            except Exception:
+                pass
         message.Save()
         return str(message.EntryID or "")
 
@@ -164,6 +202,52 @@ def render_message(template: MailTemplate, row: dict[str, str], reply_to_overrid
     )
 
 
+def embed_local_images(body_html: str, template_path: Path) -> tuple[str, tuple[InlineImage, ...]]:
+    images_by_path: dict[Path, InlineImage] = {}
+    used_content_ids: set[str] = set()
+
+    def replace(match: re.Match[str]) -> str:
+        prefix, quote, src, suffix = match.groups()
+        cleaned_src = html.unescape(src.strip())
+        if image_src_is_passthrough(cleaned_src):
+            return match.group(0)
+        path = resolve_image_path(cleaned_src, template_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Template image not found: {cleaned_src} resolved to {path}")
+        key = path.resolve()
+        image = images_by_path.get(key)
+        if image is None:
+            content_id = unique_content_id(path.name, used_content_ids)
+            image = InlineImage(path=key, content_id=content_id)
+            images_by_path[key] = image
+            used_content_ids.add(content_id)
+        return f"{prefix}{quote}cid:{html.escape(image.content_id, quote=True)}{suffix}"
+
+    return IMG_SRC_RE.sub(replace, body_html), tuple(images_by_path.values())
+
+
+def image_src_is_passthrough(src: str) -> bool:
+    lowered = src.casefold()
+    return lowered.startswith(PASSTHROUGH_IMAGE_SCHEMES)
+
+
+def resolve_image_path(src: str, template_path: Path) -> Path:
+    path = Path(src)
+    if path.is_absolute() or re.match(r"^[A-Za-z]:[\\/]", src):
+        return path
+    return template_path.parent / path
+
+
+def unique_content_id(filename: str, used: set[str]) -> str:
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", filename).strip("-") or "image"
+    candidate = stem
+    counter = 2
+    while candidate in used:
+        candidate = f"{stem}-{counter}"
+        counter += 1
+    return candidate
+
+
 def render_text(text: str, row: dict[str, str], escape: bool) -> str:
     def conditional(match: re.Match[str]) -> str:
         field = match.group(1).strip()
@@ -209,7 +293,7 @@ def truthy(value: Any) -> bool:
     return clean_cell(value).casefold() in TRUE_VALUES
 
 
-def load_workbook_for_update(path: Path) -> tuple[Any, Any, list[str], dict[str, int]]:
+def load_workbook_for_update(path: Path) -> tuple[Any, Any, Any, list[str], dict[str, int]]:
     try:
         from openpyxl import load_workbook
     except ImportError as exc:
@@ -217,9 +301,11 @@ def load_workbook_for_update(path: Path) -> tuple[Any, Any, list[str], dict[str,
 
     workbook = load_workbook(path)
     sheet = workbook.active
+    value_workbook = load_workbook(path, read_only=True, data_only=True)
+    value_sheet = value_workbook.active
     headers = [clean_cell(cell.value) for cell in sheet[1]]
     columns = {normalized_header(value): index + 1 for index, value in enumerate(headers) if normalized_header(value)}
-    return workbook, sheet, headers, columns
+    return workbook, sheet, value_sheet, headers, columns
 
 
 def ensure_tracking_columns(sheet: Any, headers: list[str], columns: dict[str, int]) -> dict[str, int]:
@@ -248,6 +334,10 @@ def row_as_dict(sheet: Any, row_number: int, headers: list[str]) -> dict[str, st
     }
 
 
+def value_cell(value_sheet: Any, row_number: int, column_number: int) -> str:
+    return clean_cell(value_sheet.cell(row=row_number, column=column_number).value)
+
+
 def write_tracking(sheet: Any, row_number: int, columns: dict[str, int], values: dict[str, Any]) -> None:
     for column, value in values.items():
         index = columns[normalized_header(column)]
@@ -270,7 +360,7 @@ def draft_messages(
     force_redraft: bool = False,
 ) -> int:
     template = parse_template(template_path)
-    workbook, sheet, headers, columns = load_workbook_for_update(input_path)
+    workbook, sheet, value_sheet, headers, columns = load_workbook_for_update(input_path)
     ensure_tracking_columns(sheet, headers, columns)
     email_key = normalized_header(email_column)
     if email_key not in columns:
@@ -279,8 +369,8 @@ def draft_messages(
     created = 0
     seen_recipients: set[str] = set()
     for row_number in range(2, sheet.max_row + 1):
-        row = row_as_dict(sheet, row_number, headers)
-        email_values = split_emails(sheet.cell(row=row_number, column=columns[email_key]).value)
+        row = row_as_dict(value_sheet, row_number, headers)
+        email_values = split_emails(value_cell(value_sheet, row_number, columns[email_key]))
         recipient_keys = [normalize_email(value) for value in email_values]
         sent = truthy(sheet.cell(row=row_number, column=columns[normalized_header("email_sent")]).value)
         status = clean_cell(sheet.cell(row=row_number, column=columns[normalized_header("email_status")]).value)
@@ -317,7 +407,15 @@ def draft_messages(
         rendered = render_message(template, row, reply_to_override=reply_to)
         to = "; ".join(email_values)
         try:
-            entry_id = adapter.create_draft(to, rendered.subject, rendered.body_html, rendered.reply_to, account)
+            body_html, inline_images = embed_local_images(rendered.body_html, template_path)
+            entry_id = adapter.create_draft(
+                to,
+                rendered.subject,
+                body_html,
+                rendered.reply_to,
+                account,
+                inline_images,
+            )
             now = utc_now()
             write_tracking(
                 sheet,
@@ -361,11 +459,17 @@ def send_drafts(
     out_path: Path,
     adapter: OutlookAdapter,
     max_rows: int | None = None,
-) -> int:
-    workbook, sheet, headers, columns = load_workbook_for_update(input_path)
+    send_delay: float = DEFAULT_SEND_DELAY_SECONDS,
+    send_jitter: float = DEFAULT_SEND_JITTER_SECONDS,
+    sleeper: Any = time.sleep,
+    rng: Any = random,
+    progress_stream: Any = sys.stderr,
+) -> SendResult:
+    workbook, sheet, _, headers, columns = load_workbook_for_update(input_path)
     ensure_tracking_columns(sheet, headers, columns)
     entry_key = normalized_header("email_outlook_entry_id")
     sent = 0
+    errors = 0
     for row_number in range(2, sheet.max_row + 1):
         if max_rows is not None and sent >= max_rows:
             break
@@ -374,6 +478,7 @@ def send_drafts(
         entry_id = clean_cell(sheet.cell(row=row_number, column=columns[entry_key]).value)
         if not entry_id:
             continue
+        recipient = clean_cell(sheet.cell(row=row_number, column=columns[normalized_header("email_to")]).value)
         try:
             adapter.send_draft(entry_id)
             write_tracking(
@@ -388,13 +493,68 @@ def send_drafts(
                 },
             )
             sent += 1
+            delay = next_send_delay(send_delay, send_jitter, rng)
+            if should_sleep_after_send(sheet, row_number, columns, max_rows, sent, delay):
+                if progress_stream:
+                    print(
+                        f"  sent row {row_number} to {recipient or '(unknown recipient)'}; waiting {delay:.1f}s",
+                        file=progress_stream,
+                    )
+                sleeper(delay)
+            else:
+                if progress_stream:
+                    print(f"  sent row {row_number} to {recipient or '(unknown recipient)'}", file=progress_stream)
         except Exception as exc:  # pragma: no cover - real Outlook failures are environment-specific.
-            write_tracking(sheet, row_number, columns, {"email_status": "send_error", "email_error": str(exc)})
+            errors += 1
+            message = send_error_message(exc)
+            write_tracking(sheet, row_number, columns, {"email_status": "send_error", "email_error": message})
+            if progress_stream:
+                print(f"  error row {row_number} to {recipient or '(unknown recipient)'}: {message}", file=progress_stream)
 
     sheet.auto_filter.ref = sheet.dimensions
     out_path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out_path)
-    return sent
+    return SendResult(sent=sent, errors=errors)
+
+
+def next_send_delay(send_delay: float, send_jitter: float, rng: Any) -> float:
+    base = max(0.0, float(send_delay or 0.0))
+    jitter = max(0.0, float(send_jitter or 0.0))
+    if not jitter:
+        return base
+    return base + rng.uniform(0.0, jitter)
+
+
+def should_sleep_after_send(
+    sheet: Any,
+    row_number: int,
+    columns: dict[str, int],
+    max_rows: int | None,
+    sent: int,
+    delay: float,
+) -> bool:
+    if delay <= 0:
+        return False
+    if max_rows is not None and sent >= max_rows:
+        return False
+    sent_column = columns[normalized_header("email_sent")]
+    entry_column = columns[normalized_header("email_outlook_entry_id")]
+    for later_row in range(row_number + 1, sheet.max_row + 1):
+        if truthy(sheet.cell(row=later_row, column=sent_column).value):
+            continue
+        if clean_cell(sheet.cell(row=later_row, column=entry_column).value):
+            return True
+    return False
+
+
+def send_error_message(exc: Exception) -> str:
+    text = str(exc)
+    if "inline response mail item" in text.casefold():
+        return (
+            "Outlook inline response state: close open/selected draft compose panes and rerun send-drafts. "
+            f"Original error: {text}"
+        )
+    return text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -415,6 +575,9 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--input", type=Path, required=True, help="Workbook with draft tracking")
     send.add_argument("--out", type=Path, required=True, help="Output workbook with send tracking")
     send.add_argument("--max-rows", type=int, help="Limit sent drafts for a smoke test")
+    send.add_argument("--send-delay", type=float, default=DEFAULT_SEND_DELAY_SECONDS)
+    send.add_argument("--send-jitter", type=float, default=DEFAULT_SEND_JITTER_SECONDS)
+    send.add_argument("--no-delay", action="store_true", help="Send without delay or jitter for very small tests")
     return parser
 
 
@@ -437,8 +600,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"Created {count} Outlook draft(s); wrote {args.out}", file=sys.stderr)
         elif args.action == "send-drafts":
-            count = send_drafts(args.input, args.out, adapter, max_rows=args.max_rows)
-            print(f"Sent {count} Outlook draft(s); wrote {args.out}", file=sys.stderr)
+            delay = 0.0 if args.no_delay else args.send_delay
+            jitter = 0.0 if args.no_delay else args.send_jitter
+            result = send_drafts(args.input, args.out, adapter, max_rows=args.max_rows, send_delay=delay, send_jitter=jitter)
+            print(f"Sent {result.sent} Outlook draft(s), {result.errors} error(s); wrote {args.out}", file=sys.stderr)
         else:  # pragma: no cover - argparse prevents this.
             parser.error(f"Unknown action: {args.action}")
     except Exception as exc:
