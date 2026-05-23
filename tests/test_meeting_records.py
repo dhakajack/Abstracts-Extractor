@@ -1,0 +1,110 @@
+import unittest
+from pathlib import Path
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+import meeting_records
+
+
+class MeetingRecordsTest(unittest.TestCase):
+    def test_asco_record_coerces_to_meeting_record(self):
+        raw = {
+            "presentation_id": "ASCO-P1",
+            "abstract_number": "1001",
+            "title_text": "Phase 1 study of DrugA.",
+            "authors": [
+                {"name": "First Author", "affiliation": "Cancer Center, Boston, MA", "order": 1, "role": "Author"},
+                {"name": "Second Author", "affiliation": "Other Center", "order": 2},
+            ],
+            "asco_url": "https://asco.example/abstract/ASCO-P1",
+            "doi": "10.1200/test",
+            "journal_citation": "J Clin Oncol test",
+            "meeting": {"title": "ASCO Annual Meeting", "year": 2026},
+            "session": {"title": "Developmental Therapeutics"},
+            "uid": "uid-1",
+        }
+
+        record = meeting_records.from_json_record(raw)
+
+        self.assertEqual(record.source, "asco")
+        self.assertEqual(record.record_id, "ASCO-P1")
+        self.assertEqual(record.abstract_number, "1001")
+        self.assertEqual(record.title, "Phase 1 study of DrugA.")
+        self.assertEqual(record.first_author.name, "First Author")
+        self.assertEqual(record.first_author_affiliation, "Cancer Center, Boston, MA")
+        self.assertEqual(record.url, "https://asco.example/abstract/ASCO-P1")
+        self.assertEqual(record.doi, "10.1200/test")
+        self.assertEqual(record.journal_citation, "J Clin Oncol test")
+        self.assertEqual(record.meeting_name, "ASCO Annual Meeting")
+        self.assertEqual(record.meeting_year, "2026")
+        self.assertEqual(record.source_metadata["uid"], "uid-1")
+
+    def test_normalized_record_coerces_to_meeting_record(self):
+        raw = {
+            "schema_version": meeting_records.SCHEMA_VERSION,
+            "source": "esmo",
+            "record_id": "ESMO-24-7",
+            "abstract_number": "LBA7",
+            "title": "First results for XYZ-001 in melanoma.",
+            "authors": [{"name": "Maria Garcia", "affiliation": "Hospital Clinic, Barcelona, Spain"}],
+            "url": "https://example.org/esmo/LBA7",
+            "doi": "10.5555/esmo",
+            "journal_citation": "Ann Oncol test",
+            "meeting": {"name": "ESMO Congress", "year": 2024},
+            "session": {"name": "Proffered Paper"},
+            "abstract": {"text": "Abstract text"},
+            "source_metadata": {"export_id": "row-7"},
+        }
+
+        record = meeting_records.from_json_record(raw)
+
+        self.assertEqual(record.source, "esmo")
+        self.assertEqual(record.record_id, "ESMO-24-7")
+        self.assertEqual(record.abstract_number, "LBA7")
+        self.assertEqual(record.title, "First results for XYZ-001 in melanoma.")
+        self.assertEqual(record.first_author.name, "Maria Garcia")
+        self.assertEqual(record.first_author_affiliation, "Hospital Clinic, Barcelona, Spain")
+        self.assertEqual(record.url, "https://example.org/esmo/LBA7")
+        self.assertEqual(record.meeting_name, "ESMO Congress")
+        self.assertEqual(record.meeting_year, "2024")
+        self.assertEqual(record.source_metadata, {"export_id": "row-7"})
+
+    def test_missing_authors_affiliations_and_url_are_empty_strings(self):
+        raw = {
+            "schema_version": meeting_records.SCHEMA_VERSION,
+            "source": "aacr",
+            "record_id": "AACR-1",
+            "abstract_number": "CT001",
+            "title": "Study title",
+            "authors": [{"name": "Only Author"}],
+        }
+
+        record = meeting_records.from_json_record(raw)
+
+        self.assertEqual(record.first_author.name, "Only Author")
+        self.assertEqual(record.first_author_affiliation, "")
+        self.assertEqual(record.url, "")
+
+        no_author_record = meeting_records.from_json_record({**raw, "record_id": "AACR-2", "authors": []})
+        self.assertEqual(no_author_record.first_author.name, "")
+        self.assertEqual(no_author_record.first_author.affiliation, "")
+
+    def test_nonnumeric_abstract_numbers_are_preserved(self):
+        raw = {
+            "schema_version": meeting_records.SCHEMA_VERSION,
+            "source": "ash",
+            "record_id": "ASH-e23012",
+            "abstract_number": "e23012",
+            "title": {"text": "Study title"},
+        }
+
+        record = meeting_records.from_json_record(raw)
+
+        self.assertEqual(record.abstract_number, "e23012")
+        self.assertEqual(record.title, "Study title")
+
+
+if __name__ == "__main__":
+    unittest.main()

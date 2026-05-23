@@ -15,6 +15,7 @@ from typing import Any, Iterable
 
 import asco_llm_drug_discovery as llm_report
 import asco_title_report as title_report
+import meeting_records
 import pycountry
 
 import build_drug_vocabulary as vocab
@@ -167,13 +168,10 @@ def last_name_from_last_first(value: str) -> str:
 
 
 def first_author(record: dict[str, Any]) -> dict[str, str]:
-    authors = record.get("authors") or []
-    if not authors:
-        return {"name": "", "affiliation": ""}
-    author = authors[0] or {}
+    author = meeting_records.from_json_record(record).first_author
     return {
-        "name": title_report.clean_cell(author.get("name")),
-        "affiliation": title_report.clean_cell(author.get("affiliation")),
+        "name": author.name,
+        "affiliation": author.affiliation,
     }
 
 
@@ -481,10 +479,11 @@ def build_rows(
     equivalence_groups = drug_equivalence_groups(drug_entries)
     rows: list[dict[str, Any]] = []
     for record in records:
-        title = record.get("title_text") or ""
+        meeting_record = meeting_records.from_json_record(record)
+        title = meeting_record.title
         if is_late_phase_title(title):
             continue
-        presentation_id = str(record.get("presentation_id") or "")
+        presentation_id = meeting_record.record_id
         author = first_author(record)
         chembl_drugs = collapse_equivalent_chembl_drugs(title_report.find_drugs(title, patterns), equivalence_groups)
         llm_only = dedupe_llm_only_mentions(
@@ -693,6 +692,7 @@ def make_row(
     all_chembl_drugs: str,
     all_llm_only_drugs: str,
 ) -> dict[str, Any]:
+    meeting_record = meeting_records.from_json_record(record)
     country, country_iso3, country_source = infer_country(author["affiliation"])
     first_author_last_first = author_last_first(author["name"])
     return {
@@ -716,11 +716,11 @@ def make_row(
         "llm_synonyms": llm_synonyms,
         "llm_confidence": llm_confidence,
         "llm_reason": llm_reason,
-        "abstract_number": record.get("abstract_number") or "",
-        "title": record.get("title_text") or "",
-        "presentation_id": record.get("presentation_id") or "",
-        "asco_url": record.get("asco_url") or "",
-        "journal_citation": record.get("journal_citation") or "",
+        "abstract_number": meeting_record.abstract_number,
+        "title": meeting_record.title,
+        "presentation_id": meeting_record.record_id,
+        "asco_url": meeting_record.url,
+        "journal_citation": meeting_record.journal_citation,
         "all_chembl_drugs": all_chembl_drugs,
         "all_llm_only_drugs": all_llm_only_drugs,
     }

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import asco_title_report as title_report
+import meeting_records
 
 
 PROMPT_VERSION = "asco-title-drug-discovery-v6-title-annotations"
@@ -298,22 +299,20 @@ def build_title_inputs(
 
     titles: list[TitleInput] = []
     for record in records:
-        authors = title_report.author_names(record)
-        raw_authors = record.get("authors") or []
-        first_affiliation = ""
-        if raw_authors:
-            first_affiliation = title_report.clean_cell((raw_authors[0] or {}).get("affiliation"))
-        title = record.get("title_text") or ""
+        meeting_record = meeting_records.from_json_record(record)
+        authors = [author.name for author in meeting_record.authors if author.name]
+        first_affiliation = meeting_record.first_author_affiliation
+        title = meeting_record.title
         chembl_drugs = tuple(title_report.find_drugs(title, patterns))
         titles.append(
             TitleInput(
-                presentation_id=str(record.get("presentation_id") or ""),
-                abstract_number=str(record.get("abstract_number") or ""),
+                presentation_id=meeting_record.record_id,
+                abstract_number=meeting_record.abstract_number,
                 title=title,
                 first_author=authors[0] if authors else "",
                 other_authors="; ".join(authors[1:]),
-                asco_url=str(record.get("asco_url") or ""),
-                journal_citation=str(record.get("journal_citation") or ""),
+                asco_url=meeting_record.url,
+                journal_citation=meeting_record.journal_citation,
                 chembl_drugs=chembl_drugs,
                 first_author_affiliation=first_affiliation,
             )

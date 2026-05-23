@@ -331,6 +331,36 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual([row["author_is_commercial"] for row in rows], [False, False, False, False])
         self.assertEqual([row["drug_use_context"] for row in rows], ["ambiguous", "ambiguous", "ambiguous", "ambiguous"])
 
+    def test_build_rows_accepts_normalized_non_asco_record(self):
+        records = [
+            {
+                "schema_version": "meeting_record.v1",
+                "source": "esmo",
+                "record_id": "ESMO-1",
+                "abstract_number": "LBA7",
+                "title": "Phase 1 study of DrugA and XYZ-001 in melanoma.",
+                "authors": [{"name": "Maria Garcia", "affiliation": "Hospital Clinic, Barcelona, Spain"}],
+                "url": "https://example.org/esmo/LBA7",
+                "journal_citation": "Ann Oncol test",
+            }
+        ]
+        drug_entries = [title_report.DrugEntry("DrugA", ())]
+        metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
+        llm_mentions = {"ESMO-1": [early.LlmOnlyMention("ESMO-1", "XYZ-001", (), "high", "specific code")]}
+
+        rows = early.build_rows(records, drug_entries, metadata, llm_mentions)
+
+        self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "XYZ-001"])
+        self.assertEqual(rows[0]["presentation_id"], "ESMO-1")
+        self.assertEqual(rows[0]["asco_url"], "https://example.org/esmo/LBA7")
+        self.assertEqual(rows[0]["journal_citation"], "Ann Oncol test")
+        self.assertEqual(rows[0]["abstract_number"], "LBA7")
+        self.assertEqual(rows[0]["title"], "Phase 1 study of DrugA and XYZ-001 in melanoma.")
+        self.assertEqual(rows[0]["first_author"], "Maria Garcia")
+        self.assertEqual(rows[0]["first_author_affiliation"], "Hospital Clinic, Barcelona, Spain")
+        self.assertEqual(rows[0]["first_author_country"], "Spain")
+        self.assertEqual(rows[0]["first_author_country_iso3"], "ESP")
+
     def test_display_drug_type_adds_indefinite_article(self):
         cases = {
             "": "an investigational agent",

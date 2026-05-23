@@ -90,6 +90,31 @@ class TitleReportTest(unittest.TestCase):
         self.assertEqual(rows[1]["other_authors"], "Second B; Third C")
         self.assertEqual(rows[1]["drugs"], "darolutamide")
 
+    def test_build_rows_accepts_normalized_non_asco_record(self):
+        records = [
+            {
+                "schema_version": "meeting_record.v1",
+                "source": "esmo",
+                "record_id": "ESMO-1",
+                "abstract_number": "LBA7",
+                "title": "First-in-human study of XYZ-001 in melanoma.",
+                "authors": [{"name": "Maria Garcia", "affiliation": "Hospital Clinic, Barcelona, Spain"}],
+                "url": "https://example.org/esmo/LBA7",
+                "journal_citation": "Ann Oncol test",
+            }
+        ]
+        args = argparse.Namespace(first_author=None, author=None, drug=None)
+
+        rows = report.build_rows(records, [report.DrugEntry("XYZ-001", ())], args)
+
+        self.assertEqual(rows[0]["abstract_number"], "LBA7")
+        self.assertEqual(rows[0]["title"], "First-in-human study of XYZ-001 in melanoma.")
+        self.assertEqual(rows[0]["first_author"], "Maria Garcia")
+        self.assertEqual(rows[0]["drugs"], "XYZ-001")
+        self.assertEqual(rows[0]["presentation_id"], "ESMO-1")
+        self.assertEqual(rows[0]["asco_url"], "https://example.org/esmo/LBA7")
+        self.assertEqual(rows[0]["journal_citation"], "Ann Oncol test")
+
     def test_filters_apply_to_first_author_any_author_and_drug(self):
         rows = [
             {

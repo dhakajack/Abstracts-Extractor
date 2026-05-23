@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+import meeting_records
+
 
 REPORT_COLUMNS = [
     "abstract_number",
@@ -217,22 +219,24 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def author_names(record: dict[str, Any]) -> list[str]:
-    return [clean_cell(author.get("name")) for author in record.get("authors") or [] if clean_cell(author.get("name"))]
+    meeting_record = meeting_records.from_json_record(record)
+    return [author.name for author in meeting_record.authors if author.name]
 
 
 def make_report_row(record: dict[str, Any], patterns: list[DrugPattern]) -> dict[str, Any]:
-    authors = author_names(record)
-    title = record.get("title_text") or ""
+    meeting_record = meeting_records.from_json_record(record)
+    authors = [author.name for author in meeting_record.authors if author.name]
+    title = meeting_record.title
     drugs = find_drugs(title, patterns)
     return {
-        "abstract_number": record.get("abstract_number") or "",
+        "abstract_number": meeting_record.abstract_number,
         "title": title,
         "first_author": authors[0] if authors else "",
         "other_authors": "; ".join(authors[1:]),
         "drugs": "; ".join(drugs),
-        "presentation_id": record.get("presentation_id") or "",
-        "asco_url": record.get("asco_url") or "",
-        "journal_citation": record.get("journal_citation") or "",
+        "presentation_id": meeting_record.record_id,
+        "asco_url": meeting_record.url,
+        "journal_citation": meeting_record.journal_citation,
         "_all_authors": authors,
         "_drug_names": drugs,
     }

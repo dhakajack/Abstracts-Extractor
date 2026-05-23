@@ -448,6 +448,11 @@ an inline-response error for one row, close any open/selected draft compose
 pane and rerun `send-drafts`; rows already marked `email_sent` are skipped, and
 unsent rows with `send_error` are retried.
 
+If `--input` and `--out` point to the same workbook, `send-drafts` does not
+overwrite it in place. It writes a versioned output beside it instead, such as
+`*_v1.xlsx`; if the input already ends in `_v1.xlsx`, the next output becomes
+`*_v2.xlsx`.
+
 Templates use a header block and HTML body. Workbook columns can be inserted
 with `{{first_author}}`, `{{abstract_number}}`, or any other exact header name.
 Optional blocks are included only when the referenced value is present:

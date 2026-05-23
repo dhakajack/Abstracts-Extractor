@@ -64,6 +64,7 @@ class InlineImage:
 class SendResult:
     sent: int = 0
     errors: int = 0
+    out_path: Path | None = None
 
     def __int__(self) -> int:
         return self.sent
@@ -465,6 +466,7 @@ def send_drafts(
     rng: Any = random,
     progress_stream: Any = sys.stderr,
 ) -> SendResult:
+    out_path = safe_send_output_path(input_path, out_path)
     workbook, sheet, _, headers, columns = load_workbook_for_update(input_path)
     ensure_tracking_columns(sheet, headers, columns)
     entry_key = normalized_header("email_outlook_entry_id")
@@ -514,7 +516,28 @@ def send_drafts(
     sheet.auto_filter.ref = sheet.dimensions
     out_path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out_path)
-    return SendResult(sent=sent, errors=errors)
+    return SendResult(sent=sent, errors=errors, out_path=out_path)
+
+
+def safe_send_output_path(input_path: Path, out_path: Path) -> Path:
+    try:
+        same_path = input_path.resolve() == out_path.resolve()
+    except FileNotFoundError:
+        same_path = input_path.absolute() == out_path.absolute()
+    if not same_path:
+        return out_path
+    match = re.search(r"_v(\d+)$", out_path.stem)
+    if match:
+        base_stem = out_path.stem[: match.start()]
+        version = int(match.group(1)) + 1
+    else:
+        base_stem = out_path.stem
+        version = 1
+    while True:
+        candidate = out_path.with_name(f"{base_stem}_v{version}{out_path.suffix}")
+        if not candidate.exists():
+            return candidate
+        version += 1
 
 
 def next_send_delay(send_delay: float, send_jitter: float, rng: Any) -> float:
@@ -603,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
             delay = 0.0 if args.no_delay else args.send_delay
             jitter = 0.0 if args.no_delay else args.send_jitter
             result = send_drafts(args.input, args.out, adapter, max_rows=args.max_rows, send_delay=delay, send_jitter=jitter)
-            print(f"Sent {result.sent} Outlook draft(s), {result.errors} error(s); wrote {args.out}", file=sys.stderr)
+            print(f"Sent {result.sent} Outlook draft(s), {result.errors} error(s); wrote {result.out_path}", file=sys.stderr)
         else:  # pragma: no cover - argparse prevents this.
             parser.error(f"Unknown action: {args.action}")
     except Exception as exc:

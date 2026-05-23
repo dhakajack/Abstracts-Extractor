@@ -260,6 +260,35 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertEqual(titles[0].first_author_affiliation, "Example Biotech, Boston, MA")
         self.assertEqual(titles[0].other_authors, "Second B")
 
+    def test_build_title_inputs_accepts_normalized_non_asco_record(self):
+        records = [
+            {
+                "schema_version": "meeting_record.v1",
+                "source": "esmo",
+                "record_id": "ESMO-1",
+                "abstract_number": "LBA7",
+                "title": "Study of XYZ-001 and ABT-199 in melanoma.",
+                "authors": [
+                    {"name": "Maria Garcia", "affiliation": "Example Biotech, Madrid, Spain"},
+                    {"name": "Second Author"},
+                ],
+                "url": "https://example.org/esmo/LBA7",
+                "journal_citation": "Ann Oncol test",
+            }
+        ]
+        patterns = report.compile_drug_patterns([report.DrugEntry("venetoclax", ("ABT-199",))])
+
+        titles = llm.build_title_inputs(records, patterns)
+
+        self.assertEqual(titles[0].presentation_id, "ESMO-1")
+        self.assertEqual(titles[0].abstract_number, "LBA7")
+        self.assertEqual(titles[0].chembl_drugs, ("venetoclax",))
+        self.assertEqual(titles[0].first_author, "Maria Garcia")
+        self.assertEqual(titles[0].first_author_affiliation, "Example Biotech, Madrid, Spain")
+        self.assertEqual(titles[0].other_authors, "Second Author")
+        self.assertEqual(titles[0].asco_url, "https://example.org/esmo/LBA7")
+        self.assertEqual(titles[0].journal_citation, "Ann Oncol test")
+
     def test_sqlite_schema_stores_run_batch_and_mentions(self):
         mention = llm.LlmMention(
             presentation_id="p4",

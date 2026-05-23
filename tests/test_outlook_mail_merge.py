@@ -439,6 +439,78 @@ Template-Id: test-template-v1
         self.assertEqual(second.sent, 1)
         self.assertEqual(retry_adapter.sent, ["entry-1"])
 
+    def test_send_drafts_versions_output_when_input_and_output_are_same_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            path = directory_path / "tracking.xlsx"
+            write_workbook(
+                path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [["Alice Smith", "alice@example.test", "entry-1", ""]],
+            )
+            adapter = FakeOutlookAdapter()
+
+            result = merge.send_drafts(path, path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
+            headers, rows = read_workbook(result.out_path)
+            original_headers, original_rows = read_workbook(path)
+            original_exists = path.exists()
+
+        self.assertEqual(result.out_path, directory_path / "tracking_v1.xlsx")
+        self.assertTrue(original_exists)
+        self.assertEqual(original_rows[0][original_headers.index("email_sent")], None)
+        self.assertEqual(rows[0][headers.index("email_sent")], "TRUE")
+
+    def test_send_drafts_increments_existing_versioned_same_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            path = directory_path / "tracking_v1.xlsx"
+            write_workbook(
+                path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [["Alice Smith", "alice@example.test", "entry-1", ""]],
+            )
+            adapter = FakeOutlookAdapter()
+
+            result = merge.send_drafts(path, path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
+
+        self.assertEqual(result.out_path, directory_path / "tracking_v2.xlsx")
+
+    def test_send_drafts_skips_existing_increment_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            path = directory_path / "tracking.xlsx"
+            existing = directory_path / "tracking_v1.xlsx"
+            write_workbook(
+                path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [["Alice Smith", "alice@example.test", "entry-1", ""]],
+            )
+            write_workbook(existing, ["sentinel"], [["do not overwrite"]])
+            adapter = FakeOutlookAdapter()
+
+            result = merge.send_drafts(path, path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
+            headers, rows = read_workbook(existing)
+
+        self.assertEqual(result.out_path, directory_path / "tracking_v2.xlsx")
+        self.assertEqual(headers, ["sentinel"])
+        self.assertEqual(rows[0][0], "do not overwrite")
+
+    def test_send_drafts_keeps_different_output_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "tracking.xlsx"
+            out_path = directory_path / "tracking_retry.xlsx"
+            write_workbook(
+                input_path,
+                ["first_author", "email_to", "email_outlook_entry_id", "email_sent"],
+                [["Alice Smith", "alice@example.test", "entry-1", ""]],
+            )
+            adapter = FakeOutlookAdapter()
+
+            result = merge.send_drafts(input_path, out_path, adapter, send_delay=0, send_jitter=0, progress_stream=None)
+
+        self.assertEqual(result.out_path, out_path)
+
 
 class FakeRandom:
     def __init__(self, value: float) -> None:
