@@ -59,33 +59,6 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertTrue(mentions[0].chembl_matched)
         self.assertFalse(mentions[1].chembl_matched)
 
-    def test_parse_response_accepts_legacy_presentation_id_payload(self):
-        batch = [
-            llm.TitleInput("p1legacy", "1073", "Ribociclib plus ABC-123 in breast cancer", "", "", "", "", ())
-        ]
-        payload = {
-            "titles": [
-                {
-                    "presentation_id": "p1legacy",
-                    "mentions": [
-                        {
-                            "span_text": "ABC-123",
-                            "normalized_name": "ABC-123",
-                            "drug_type": "NA",
-                            "confidence": "medium",
-                            "reason": "drug-like development code",
-                            "is_therapeutic_agent": True,
-                        },
-                    ],
-                }
-            ]
-        }
-
-        mentions = llm.parse_llm_response(payload, batch, set())
-
-        self.assertEqual(len(mentions), 1)
-        self.assertEqual(mentions[0].record_id, "p1legacy")
-
     def test_parse_response_extracts_drug_types_and_target_cancer(self):
         batch = [
             llm.TitleInput(
@@ -272,9 +245,11 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_build_title_inputs_uses_existing_chembl_matcher(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p3",
                 "abstract_number": "3",
-                "title_text": "Study of ABT-199 and XYZ-001",
+                "title": "Study of ABT-199 and XYZ-001",
                 "authors": [{"name": "First A", "affiliation": "Example Biotech, Boston, MA"}, {"name": "Second B"}],
             }
         ]
@@ -406,28 +381,6 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertIn("target_cancer", annotation_columns)
         self.assertIn("author_is_commercial", annotation_columns)
         self.assertIn("drug_use_context", annotation_columns)
-
-    def test_load_title_annotations_reads_legacy_presentation_id_schema(self):
-        with tempfile.TemporaryDirectory() as directory:
-            db_path = Path(directory) / "analysis.sqlite"
-            with sqlite3.connect(db_path) as connection:
-                connection.executescript(
-                    """
-                    CREATE TABLE title_annotations (
-                        run_id INTEGER,
-                        presentation_id TEXT,
-                        target_cancer TEXT,
-                        author_is_commercial INTEGER,
-                        drug_use_context TEXT
-                    );
-                    INSERT INTO title_annotations VALUES (1, 'p-old', 'NSCLC', 1, 'interventional');
-                    """
-                )
-                annotations = llm.load_title_annotations(connection, 1)
-
-        self.assertIn("p-old", annotations)
-        self.assertEqual(annotations["p-old"].target_cancer, "NSCLC")
-        self.assertTrue(annotations["p-old"].author_is_commercial)
 
     def test_parenthetical_codes_are_stored_as_synonyms(self):
         batch = [

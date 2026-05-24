@@ -66,16 +66,20 @@ class TitleReportTest(unittest.TestCase):
     def test_rows_sort_by_numeric_abstract_number_and_split_authors(self):
         records = [
             {
-                "abstract_number": "e23012",
-                "title_text": "Oral darolutamide therapy.",
-                "authors": [{"name": "First A"}, {"name": "Second B"}, {"name": "Third C"}],
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "1",
+                "abstract_number": "e23012",
+                "title": "Oral darolutamide therapy.",
+                "authors": [{"name": "First A"}, {"name": "Second B"}, {"name": "Third C"}],
             },
             {
-                "abstract_number": "2527",
-                "title_text": "QLF31907 in melanoma.",
-                "authors": [{"name": "Only Author"}],
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "2",
+                "abstract_number": "2527",
+                "title": "QLF31907 in melanoma.",
+                "authors": [{"name": "Only Author"}],
             },
         ]
         args = argparse.Namespace(first_author=None, author=None, drug=None)

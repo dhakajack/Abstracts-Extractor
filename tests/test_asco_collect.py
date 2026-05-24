@@ -52,16 +52,21 @@ class AscoCollectTest(unittest.TestCase):
         self.assertEqual(asco_collect.derive_location_from_affiliation("Cancer Center"), {})
         self.assertEqual(asco_collect.derive_location_from_affiliation("Research Institute, Oncology Program"), {})
 
-    def test_normalize_detail_preserves_affiliation_and_adds_location_fields(self):
+    def test_asco_detail_adapter_emits_normalized_record(self):
         raw_detail = {
             "data": {
                 "presentation": {
                     "result": {
                         "contentId": "ASCO-1",
+                        "uid": "PRESENTATION-ASCO-1",
                         "url": {"path": "/abstract/1", "fqdn": "www.asco.org"},
                         "abstract": {
+                            "abstractId": "A-1",
                             "abstractNumber": "1001",
                             "abstractTitle": "Phase 1 study of DrugA.",
+                            "doi": "10.1200/test",
+                            "journalCitation": "J Clin Oncol test",
+                            "fullBody": "<p>Body text.</p>",
                             "authors": [
                                 {
                                     "order": 1,
@@ -82,21 +87,35 @@ class AscoCollectTest(unittest.TestCase):
                             ]
                         },
                         "meeting": {"meetingYear": 2026},
+                        "session": {"contentId": "S-1", "title": "Developmental Therapeutics", "sessionType": "Oral Abstract"},
                     }
                 }
             }
         }
 
-        record = asco_collect.normalize_detail(raw_detail)
+        record = asco_collect.asco_detail_to_record(raw_detail)
 
+        self.assertEqual(record["schema_version"], "meeting_record.v1")
+        self.assertEqual(record["source"], "asco")
+        self.assertEqual(record["record_id"], "ASCO-1")
+        self.assertEqual(record["abstract_number"], "1001")
+        self.assertEqual(record["title"], "Phase 1 study of DrugA.")
+        self.assertEqual(record["url"], "https://www.asco.org/abstract/1")
+        self.assertEqual(record["doi"], "10.1200/test")
+        self.assertEqual(record["journal_citation"], "J Clin Oncol test")
+        self.assertEqual(record["meeting"], {"year": 2026})
+        self.assertEqual(record["session"]["name"], "Developmental Therapeutics")
+        self.assertEqual(record["abstract"]["id"], "A-1")
+        self.assertEqual(record["abstract"]["text"], "Body text.")
+        self.assertEqual(record["source_metadata"]["uid"], "PRESENTATION-ASCO-1")
         self.assertEqual(record["authors"][0]["affiliation"], "Memorial Sloan Kettering Cancer Center, New York, NY")
         self.assertEqual(record["authors"][0]["location"], "New York, NY")
         self.assertEqual(record["authors"][0]["city"], "New York")
         self.assertEqual(record["authors"][0]["country"], "United States")
-        self.assertEqual(record["speakers"][0]["affiliation"], "Royal Marsden Hospital, London, United Kingdom")
-        self.assertEqual(record["speakers"][0]["location"], "London, United Kingdom")
-        self.assertEqual(record["speakers"][0]["city"], "London")
-        self.assertEqual(record["speakers"][0]["country"], "United Kingdom")
+        self.assertEqual(record["source_metadata"]["speakers"][0]["affiliation"], "Royal Marsden Hospital, London, United Kingdom")
+        self.assertEqual(record["source_metadata"]["speakers"][0]["location"], "London, United Kingdom")
+        self.assertEqual(record["source_metadata"]["speakers"][0]["city"], "London")
+        self.assertEqual(record["source_metadata"]["speakers"][0]["country"], "United Kingdom")
 
 
 if __name__ == "__main__":

@@ -295,63 +295,16 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(title_annotations["p1"].drug_use_context, "interventional")
         self.assertEqual(mentions["p1"][0].drug_type, "VEGFR inhibitor")
 
-    def test_llm_context_loaders_read_legacy_presentation_id_databases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            db_path = Path(directory) / "llm.sqlite"
-            with sqlite3.connect(db_path) as connection:
-                connection.executescript(
-                    """
-                    CREATE TABLE llm_runs (
-                        run_id INTEGER PRIMARY KEY,
-                        created_at TEXT,
-                        model TEXT,
-                        prompt_version TEXT,
-                        input_path TEXT,
-                        drug_db_path TEXT,
-                        batch_size INTEGER
-                    );
-                    CREATE TABLE drug_mentions (
-                        run_id INTEGER,
-                        presentation_id TEXT,
-                        span_text TEXT,
-                        normalized_name TEXT,
-                        confidence TEXT,
-                        reason TEXT,
-                        is_therapeutic_agent INTEGER,
-                        chembl_matched INTEGER,
-                        match_category TEXT,
-                        synonyms_json TEXT,
-                        drug_type TEXT
-                    );
-                    CREATE TABLE title_annotations (
-                        run_id INTEGER,
-                        presentation_id TEXT,
-                        target_cancer TEXT,
-                        author_is_commercial INTEGER,
-                        drug_use_context TEXT
-                    );
-                    INSERT INTO llm_runs VALUES (2, '', '', '', '', '', 20);
-                    INSERT INTO drug_mentions VALUES (2, 'p-old', 'XYZ-001', 'XYZ-001', 'high', '', 1, 0, 'llm_only', '[]', 'VEGFR inhibitor');
-                    INSERT INTO title_annotations VALUES (2, 'p-old', 'NSCLC', 1, 'interventional');
-                    """
-                )
-
-            drug_types = early.load_llm_drug_types(db_path, 2)
-            title_annotations = early.load_title_annotation_contexts(db_path, 2)
-            mentions = early.load_llm_only_mentions(db_path, 2)
-
-        self.assertEqual(drug_types["p-old"]["xyz001"], "VEGFR inhibitor")
-        self.assertEqual(title_annotations["p-old"].target_cancer, "NSCLC")
-        self.assertEqual(mentions["p-old"][0].record_id, "p-old")
-
     def test_build_rows_includes_qualifying_chembl_and_llm_only_drugs(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p1",
                 "abstract_number": "1072",
-                "title_text": "Phase 1 study of DrugA, DrugB, DrugC, DrugD, and XYZ-001.",
+                "title": "Phase 1 study of DrugA, DrugB, DrugC, DrugD, and XYZ-001.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
-                "source_url": "https://example.test/p1",
+                "url": "https://example.test/p1",
                 "journal_citation": "J Clin Oncol test",
             }
         ]
@@ -446,9 +399,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_preserves_asco_affiliation_and_uses_derived_location(self):
         records = [
             {
-                "presentation_id": "ASCO-1",
+                "schema_version": "meeting_record.v1",
+                "source": "asco",
+                "record_id": "ASCO-1",
                 "abstract_number": "1001",
-                "title_text": "Phase 1 study of DrugA.",
+                "title": "Phase 1 study of DrugA.",
                 "authors": [
                     {
                         "name": "First Author",
@@ -458,7 +413,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                         "country": "United States",
                     }
                 ],
-                "asco_url": "https://asco.example/abstract/ASCO-1",
+                "url": "https://asco.example/abstract/ASCO-1",
             }
         ]
         drug_entries = [title_report.DrugEntry("DrugA", ())]
@@ -513,9 +468,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_excludes_late_phase_title(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p3",
                 "abstract_number": "3001",
-                "title_text": "Phase II/III study of DrugA and XYZ-001 in breast cancer.",
+                "title": "Phase II/III study of DrugA and XYZ-001 in breast cancer.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]
@@ -534,9 +491,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_propagates_llm_drug_type_and_target_cancer(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p1x",
                 "abstract_number": "1072",
-                "title_text": "Phase 1 study of monoclonal antibody DrugA and VEGFR inhibitor XYZ-001 in NSCLC.",
+                "title": "Phase 1 study of monoclonal antibody DrugA and VEGFR inhibitor XYZ-001 in NSCLC.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]
@@ -581,9 +540,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_dedupes_equivalent_chembl_drug_entries(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p4",
                 "abstract_number": "4001",
-                "title_text": "Phase 1 study of DrugA and XYZ-001 in solid tumor.",
+                "title": "Phase 1 study of DrugA and XYZ-001 in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]
@@ -606,9 +567,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_keeps_unrelated_chembl_drugs_separate(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p5",
                 "abstract_number": "4002",
-                "title_text": "Phase 1 study of DrugA and DrugB in solid tumor.",
+                "title": "Phase 1 study of DrugA and DrugB in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]
@@ -625,9 +588,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_dedupes_equivalent_llm_only_mentions(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p6",
                 "abstract_number": "4003",
-                "title_text": "Phase 1 study of ABC-123 and XYZ-001 in solid tumor.",
+                "title": "Phase 1 study of ABC-123 and XYZ-001 in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]
@@ -696,9 +661,11 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_suppresses_component_rows_inside_compound_drug_name(self):
         records = [
             {
+                "schema_version": "meeting_record.v1",
+                "source": "test",
                 "record_id": "p2",
                 "abstract_number": "1053",
-                "title_text": "Study of trastuzumab deruxtecan in breast cancer.",
+                "title": "Study of trastuzumab deruxtecan in breast cancer.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
             }
         ]

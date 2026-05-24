@@ -14,7 +14,8 @@ __pycache__/
 .env.*
 !.env.example
 
-# Generated ASCO collection outputs and raw response caches
+# Generated collection outputs, raw response caches, workbooks, databases, and browser profiles
+data/
 data/**/*.jsonl
 data/**/*.json
 data/**/*.csv

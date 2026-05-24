@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Meeting-neutral abstract record helpers.
-
-The current ASCO collector writes an ASCO-shaped JSONL record. Future meeting
-collectors can write the normalized ``meeting_record.v1`` shape directly. This
-module gives downstream reports one stable view over both formats.
-"""
+"""Meeting-neutral abstract record helpers."""
 
 from __future__ import annotations
 
@@ -108,15 +103,11 @@ def split_geographic_location(location: str) -> tuple[str, str]:
 
 
 def from_json_record(raw: dict[str, Any]) -> MeetingRecord:
-    if raw.get("schema_version") == SCHEMA_VERSION:
-        return _from_normalized_record(raw)
-    return _from_asco_record(raw)
-
-
-def _from_normalized_record(raw: dict[str, Any]) -> MeetingRecord:
+    if raw.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(f"Unsupported meeting record schema: {raw.get('schema_version')!r}")
     title = raw.get("title")
     if isinstance(title, dict):
-        title_text = title.get("text") or title.get("title_text") or title.get("html") or ""
+        title_text = title.get("text") or title.get("html") or ""
     else:
         title_text = title or ""
 
@@ -128,7 +119,7 @@ def _from_normalized_record(raw: dict[str, Any]) -> MeetingRecord:
         abstract_number=clean_text(raw.get("abstract_number") or abstract.get("number")),
         title=clean_text(title_text),
         authors=_authors(raw.get("authors")),
-        url=clean_text(raw.get("url") or raw.get("source_url")),
+        url=clean_text(raw.get("url")),
         doi=clean_text(raw.get("doi") or abstract.get("doi")),
         journal_citation=clean_text(raw.get("journal_citation") or abstract.get("journal_citation")),
         meeting_name=clean_text(meeting.get("name") or meeting.get("title")),
@@ -137,53 +128,6 @@ def _from_normalized_record(raw: dict[str, Any]) -> MeetingRecord:
         session=dict(raw.get("session") or {}),
         abstract=abstract,
         source_metadata=dict(raw.get("source_metadata") or {}),
-        raw=raw,
-    )
-
-
-def _from_asco_record(raw: dict[str, Any]) -> MeetingRecord:
-    meeting = dict(raw.get("meeting") or {})
-    abstract = {
-        "id": raw.get("abstract_id"),
-        "number": raw.get("abstract_number"),
-        "temp_id": raw.get("temp_abstract_id"),
-        "type": raw.get("abstract_type"),
-        "html": raw.get("abstract_html"),
-        "text": raw.get("abstract_text"),
-        "doi": raw.get("doi"),
-        "journal_citation": raw.get("journal_citation"),
-    }
-    source_metadata = {
-        "uid": raw.get("uid"),
-        "doi_url": raw.get("doi_url"),
-        "jco_url": raw.get("jco_url"),
-        "presentation_type": raw.get("presentation_type"),
-        "poster_board_number": raw.get("poster_board_number"),
-        "clinical_trial_registry_number": raw.get("clinical_trial_registry_number"),
-        "funding_source": raw.get("funding_source"),
-        "additional_funding_source": raw.get("additional_funding_source"),
-        "tracks": raw.get("tracks"),
-        "sub_track": raw.get("sub_track"),
-        "taxonomy": raw.get("taxonomy"),
-        "search_hit": raw.get("search_hit"),
-        "source_status": raw.get("source_status"),
-        "source_errors": raw.get("source_errors"),
-    }
-    return MeetingRecord(
-        source="asco",
-        record_id=clean_text(raw.get("presentation_id") or raw.get("record_id")),
-        abstract_number=clean_text(raw.get("abstract_number")),
-        title=clean_text(raw.get("title_text") or raw.get("title_html")),
-        authors=_authors(raw.get("authors")),
-        url=clean_text(raw.get("asco_url") or raw.get("source_url")),
-        doi=clean_text(raw.get("doi")),
-        journal_citation=clean_text(raw.get("journal_citation")),
-        meeting_name=clean_text(meeting.get("title") or meeting.get("type_name") or meeting.get("short_title")),
-        meeting_year=clean_text(meeting.get("year")),
-        meeting=meeting,
-        session=dict(raw.get("session") or {}),
-        abstract=abstract,
-        source_metadata={key: value for key, value in source_metadata.items() if value not in (None, "", [], {})},
         raw=raw,
     )
 

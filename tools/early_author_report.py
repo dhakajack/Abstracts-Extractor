@@ -313,12 +313,8 @@ def table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
 
 def id_select_expr(connection: sqlite3.Connection, table: str) -> str:
     columns = table_columns(connection, table)
-    if "record_id" in columns and "presentation_id" in columns:
-        return "coalesce(nullif(record_id, ''), presentation_id) AS record_id"
     if "record_id" in columns:
         return "record_id"
-    if "presentation_id" in columns:
-        return "presentation_id AS record_id"
     return "record_id"
 
 

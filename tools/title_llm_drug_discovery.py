@@ -504,7 +504,7 @@ def parse_llm_response(
     seen: set[tuple[str, str, str]] = set()
 
     for title_result in payload.get("titles") or []:
-        record_id = str(title_result.get("record_id") or title_result.get("presentation_id") or "")
+        record_id = str(title_result.get("record_id") or "")
         if record_id not in expected_ids:
             continue
         for raw in title_result.get("mentions") or []:
@@ -557,7 +557,7 @@ def parse_title_annotations(payload: dict[str, Any], batch: list[TitleInput]) ->
         item.record_id: TitleAnnotation(item.record_id, target_cancer_from_title(item.title)) for item in batch
     }
     for title_result in payload.get("titles") or []:
-        record_id = str(title_result.get("record_id") or title_result.get("presentation_id") or "")
+        record_id = str(title_result.get("record_id") or "")
         if record_id not in expected_ids:
             continue
         target_cancer = clean_optional_label(title_result.get("target_cancer"))
@@ -682,19 +682,13 @@ def id_column(connection: sqlite3.Connection, table: str) -> str:
     columns = table_columns(connection, table)
     if "record_id" in columns:
         return "record_id"
-    if "presentation_id" in columns:
-        return "presentation_id"
     return "record_id"
 
 
 def id_select_expr(connection: sqlite3.Connection, table: str) -> str:
     columns = table_columns(connection, table)
-    if "record_id" in columns and "presentation_id" in columns:
-        return "coalesce(nullif(record_id, ''), presentation_id) AS record_id"
     if "record_id" in columns:
         return "record_id"
-    if "presentation_id" in columns:
-        return "presentation_id AS record_id"
     return "record_id"
 
 

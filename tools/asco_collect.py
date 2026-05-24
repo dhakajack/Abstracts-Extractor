@@ -24,6 +24,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+import meeting_records
 import pycountry
 
 
@@ -438,7 +439,11 @@ def person_record(person: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def normalize_detail(raw_detail: dict[str, Any], search_hit: dict[str, Any] | None = None) -> dict[str, Any]:
+def compact_dict(values: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in values.items() if value not in (None, "", [], {})}
+
+
+def asco_detail_to_record(raw_detail: dict[str, Any], search_hit: dict[str, Any] | None = None) -> dict[str, Any]:
     response = raw_detail.get("data", {}).get("presentation") or {}
     result = response.get("result") or {}
     abstract = result.get("abstract") or {}
@@ -450,56 +455,66 @@ def normalize_detail(raw_detail: dict[str, Any], search_hit: dict[str, Any] | No
     title_html = abstract.get("abstractTitle") or presentation.get("title") or result.get("title")
     authors = [person_record(author) for author in abstract.get("authors") or []]
     speakers = [person_record(speaker) for speaker in presentation.get("speakers") or []]
+    abstract_number = abstract.get("abstractNumber") or presentation.get("abstractNumber")
 
     record = {
-        "presentation_id": result.get("contentId"),
-        "uid": result.get("uid"),
-        "asco_url": asco_url(result.get("url")),
-        "doi": doi,
-        "doi_url": doi_url(doi),
-        "jco_url": jco_url(doi),
-        "title_html": title_html,
-        "title_text": html_to_text(title_html),
-        "abstract_number": abstract.get("abstractNumber") or presentation.get("abstractNumber"),
-        "abstract_id": abstract.get("abstractId"),
-        "temp_abstract_id": abstract.get("tempAbstractId"),
-        "journal_citation": abstract.get("journalCitation"),
-        "abstract_type": abstract.get("abstractType"),
-        "presentation_type": presentation.get("presentationType"),
-        "poster_board_number": abstract.get("posterBoardNumber") or presentation.get("posterBoardNumber"),
-        "clinical_trial_registry_number": abstract.get("clinicalTrialRegistryNumber"),
-        "funding_source": abstract.get("fundingSource"),
-        "additional_funding_source": abstract.get("additionalFundingSource"),
-        "abstract_html": abstract.get("fullBody"),
-        "abstract_text": html_to_text(abstract.get("fullBody")),
+        "schema_version": meeting_records.SCHEMA_VERSION,
+        "source": "asco",
+        "record_id": clean_text(result.get("contentId")),
+        "abstract_number": clean_text(abstract_number),
+        "title": html_to_text(title_html),
         "authors": authors,
-        "speakers": speakers,
-        "meeting": {
+        "url": asco_url(result.get("url")),
+        "doi": doi,
+        "journal_citation": abstract.get("journalCitation"),
+        "meeting": compact_dict({
+            "name": meeting.get("title") or (meeting.get("meetingType") or {}).get("name"),
+            "year": meeting.get("meetingYear"),
             "id": meeting.get("contentId"),
             "uid": meeting.get("uid"),
-            "title": meeting.get("title"),
             "short_title": meeting.get("shortTitle"),
-            "year": meeting.get("meetingYear"),
             "type_name": (meeting.get("meetingType") or {}).get("name"),
             "type": (meeting.get("meetingType") or {}).get("type"),
             "dates": meeting.get("meetingDates"),
-        },
-        "session": {
+        }),
+        "session": compact_dict({
+            "name": session.get("title"),
             "id": session.get("contentId"),
             "uid": session.get("uid"),
-            "title": session.get("title"),
             "type": session.get("sessionType"),
             "dates": session.get("sessionDates"),
             "location": session.get("sessionLocation"),
-        },
-        "tracks": result.get("tracks") or [],
-        "sub_track": abstract.get("subTrack"),
-        "taxonomy": abstract.get("taxonomy"),
-        "search_hit": search_hit,
-        "source_status": response.get("status"),
-        "source_errors": response.get("errors") or [],
+        }),
+        "abstract": compact_dict({
+            "id": abstract.get("abstractId"),
+            "number": abstract_number,
+            "temp_id": abstract.get("tempAbstractId"),
+            "type": abstract.get("abstractType"),
+            "html": abstract.get("fullBody"),
+            "text": html_to_text(abstract.get("fullBody")),
+            "doi": doi,
+            "journal_citation": abstract.get("journalCitation"),
+        }),
+        "source_metadata": compact_dict({
+            "uid": result.get("uid"),
+            "doi_url": doi_url(doi),
+            "jco_url": jco_url(doi),
+            "title_html": title_html,
+            "presentation_type": presentation.get("presentationType"),
+            "poster_board_number": abstract.get("posterBoardNumber") or presentation.get("posterBoardNumber"),
+            "clinical_trial_registry_number": abstract.get("clinicalTrialRegistryNumber"),
+            "funding_source": abstract.get("fundingSource"),
+            "additional_funding_source": abstract.get("additionalFundingSource"),
+            "speakers": speakers,
+            "tracks": result.get("tracks") or [],
+            "sub_track": abstract.get("subTrack"),
+            "taxonomy": abstract.get("taxonomy"),
+            "search_hit": search_hit,
+            "source_status": response.get("status"),
+            "source_errors": response.get("errors") or [],
+        }),
     }
-    return record
+    return compact_dict(record)
 
 
 def load_existing_ids(path: Path) -> set[str]:
@@ -514,9 +529,9 @@ def load_existing_ids(path: Path) -> set[str]:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            presentation_id = record.get("presentation_id")
-            if presentation_id:
-                ids.add(str(presentation_id))
+            record_id = record.get("record_id")
+            if record_id:
+                ids.add(str(record_id))
     return ids
 
 
@@ -637,23 +652,23 @@ def collect(args: argparse.Namespace) -> int:
         page_written = 0
         page_skipped = 0
         for hit in hits:
-            presentation_id = str(hit.get("contentId") or "")
-            if not presentation_id:
+            record_id = str(hit.get("contentId") or "")
+            if not record_id:
                 continue
-            if presentation_id in existing_ids:
+            if record_id in existing_ids:
                 page_skipped += 1
                 continue
             detail_data = client.execute(
                 "presentation",
                 PRESENTATION_QUERY,
-                {"id": presentation_id},
+                {"id": record_id},
             )
             if detail_data.get("errors"):
-                print(f"Skipping {presentation_id}: {detail_data['errors']}", file=sys.stderr)
+                print(f"Skipping {record_id}: {detail_data['errors']}", file=sys.stderr)
                 continue
-            record = normalize_detail(detail_data, hit)
+            record = asco_detail_to_record(detail_data, hit)
             if args.include_jco and record.get("doi"):
-                record["jco_metadata"] = fetch_jco_metadata(
+                record.setdefault("source_metadata", {})["jco_metadata"] = fetch_jco_metadata(
                     record["doi"],
                     raw_jco_dir,
                     args.jco_delay,
@@ -661,10 +676,10 @@ def collect(args: argparse.Namespace) -> int:
                     args.refresh_cache,
                 )
             append_jsonl(args.out, record)
-            existing_ids.add(presentation_id)
+            existing_ids.add(record_id)
             collected += 1
             page_written += 1
-            print(f"  wrote {presentation_id} {record.get('doi') or ''}", file=sys.stderr)
+            print(f"  wrote {record_id} {record.get('doi') or ''}", file=sys.stderr)
             if args.limit and collected >= args.limit:
                 print(
                     f"Reached limit after page {page}: {progress_summary(collected, args.limit, start_time)}",

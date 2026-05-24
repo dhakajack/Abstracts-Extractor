@@ -9,11 +9,13 @@ import meeting_records
 
 
 class MeetingRecordsTest(unittest.TestCase):
-    def test_asco_record_coerces_to_meeting_record(self):
+    def test_asco_normalized_record_coerces_to_meeting_record(self):
         raw = {
-            "presentation_id": "ASCO-P1",
+            "schema_version": meeting_records.SCHEMA_VERSION,
+            "source": "asco",
+            "record_id": "ASCO-P1",
             "abstract_number": "1001",
-            "title_text": "Phase 1 study of DrugA.",
+            "title": "Phase 1 study of DrugA.",
             "authors": [
                 {
                     "name": "First Author",
@@ -26,12 +28,12 @@ class MeetingRecordsTest(unittest.TestCase):
                 },
                 {"name": "Second Author", "affiliation": "Other Center", "order": 2},
             ],
-            "asco_url": "https://asco.example/abstract/ASCO-P1",
+            "url": "https://asco.example/abstract/ASCO-P1",
             "doi": "10.1200/test",
             "journal_citation": "J Clin Oncol test",
-            "meeting": {"title": "ASCO Annual Meeting", "year": 2026},
-            "session": {"title": "Developmental Therapeutics"},
-            "uid": "uid-1",
+            "meeting": {"name": "ASCO Annual Meeting", "year": 2026},
+            "session": {"name": "Developmental Therapeutics"},
+            "source_metadata": {"uid": "uid-1"},
         }
 
         record = meeting_records.from_json_record(raw)
@@ -51,6 +53,10 @@ class MeetingRecordsTest(unittest.TestCase):
         self.assertEqual(record.meeting_name, "ASCO Annual Meeting")
         self.assertEqual(record.meeting_year, "2026")
         self.assertEqual(record.source_metadata["uid"], "uid-1")
+
+    def test_rejects_non_normalized_record(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported meeting record schema"):
+            meeting_records.from_json_record({"record_id": "old-shape", "title": "Study title"})
 
     def test_normalized_record_coerces_to_meeting_record(self):
         raw = {
