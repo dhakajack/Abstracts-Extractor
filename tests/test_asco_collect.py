@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import asco_collect
+import meeting_records
 
 
 class AscoCollectTest(unittest.TestCase):
@@ -95,6 +96,7 @@ class AscoCollectTest(unittest.TestCase):
 
         record = asco_collect.asco_detail_to_record(raw_detail)
 
+        self.assertEqual(meeting_records.validate_json_record(record), [])
         self.assertEqual(record["schema_version"], "meeting_record.v1")
         self.assertEqual(record["source"], "asco")
         self.assertEqual(record["record_id"], "ASCO-1")

@@ -399,7 +399,7 @@ def person_to_author(person: Person, order: int, *, role: str = "", include_orde
     }
     if include_order:
         values["order"] = order
-    return {key: value for key, value in values.items() if value not in ("", None)}
+    return values
 
 
 def leading_presentation_number(title: str) -> str:
@@ -583,6 +583,7 @@ def write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
         for record in records:
+            meeting_records.require_valid_json_record(record)
             handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
             handle.write("\n")
 

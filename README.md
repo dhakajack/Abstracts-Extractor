@@ -59,6 +59,12 @@ ASCO records use ASCO `contentId` as `record_id`. ESMO-family records use the
 configured prefix plus cslide card ID, for example `ESMO2025-550` or
 `TAT2025-550`.
 
+Validate collector output before running downstream reports:
+
+```bash
+.venv/bin/python tools/meeting_records.py validate data/meeting_records.jsonl
+```
+
 ## Setup
 
 Create a local virtual environment and install dependencies:
@@ -223,6 +229,13 @@ Build a search-name list or run the supervised Citeline browser helper:
   --dry-run
 ```
 
+The citeline investigator search should filter on topic area = Oncology. 
+If searching manually, use the Investigator All Names option and hit the
+upload symbol. A file can be uploaded, but is usually more convenient just
+to paste names into a textd area. In the same window, select "Contains" 
+for name matching. When the investigator list is populated, export it with 
+all columns.
+
 After exporting investigator results from Citeline, merge email matches:
 
 ```bash
@@ -273,6 +286,10 @@ Create draft messages:
 ```powershell
 cd "\\wsl.localhost\Ubuntu\home\jwelch\Projects\Abstracts\ASCO"
 
+& "$env:USERPROFILE\venvs\meeting-mailmerge\Scripts\python.exe" tools\outlook_mail_merge.py validate `
+  --input data\asco_2026_annual_early_drug_authors_with_all_emails.xlsx `
+  --template templates\asco_booth_invite_example2.html
+
 & "$env:USERPROFILE\venvs\meeting-mailmerge\Scripts\python.exe" tools\outlook_mail_merge.py draft `
   --input data\asco_2026_annual_early_drug_authors_with_all_emails.xlsx `
   --out data\asco_2026_annual_early_drug_authors_with_email_tracking.xlsx `
@@ -298,6 +315,10 @@ Templates are HTML files with a small header block. Workbook columns can be
 inserted with `{{first_author}}`, `{{abstract_number}}`, or any other exact
 header name. Local images referenced from the template are embedded inline into
 Outlook drafts.
+
+The `validate` command is read-only. It checks template variables, recipient
+columns, sendable/skipped/already-sent row counts, tracking column status, and
+local template images without creating drafts or sending email.
 
 ## Operational Notes
 

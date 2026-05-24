@@ -13,6 +13,36 @@ import title_llm_drug_discovery as llm
 import title_drug_report as report
 
 
+def normalized_records(records):
+    return [normalized_record(record) for record in records]
+
+
+def normalized_record(record):
+    value = {
+        "url": "",
+        "meeting": {},
+        "session": {},
+        "abstract": {},
+        "source_metadata": {},
+        **record,
+    }
+    value["authors"] = [normalized_author(author, index + 1) for index, author in enumerate(value.get("authors", []))]
+    return value
+
+
+def normalized_author(author, order):
+    return {
+        "name": "",
+        "affiliation": "",
+        "location": "",
+        "city": "",
+        "country": "",
+        "order": order,
+        "role": "",
+        **author,
+    }
+
+
 class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_parse_response_subtracts_chembl_matches(self):
         batch = [
@@ -255,7 +285,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         ]
         patterns = report.compile_drug_patterns([report.DrugEntry("venetoclax", ("ABT-199",))])
 
-        titles = llm.build_title_inputs(records, patterns)
+        titles = llm.build_title_inputs(normalized_records(records), patterns)
 
         self.assertEqual(titles[0].chembl_drugs, ("venetoclax",))
         self.assertEqual(titles[0].first_author, "First A")
@@ -280,7 +310,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         ]
         patterns = report.compile_drug_patterns([report.DrugEntry("venetoclax", ("ABT-199",))])
 
-        titles = llm.build_title_inputs(records, patterns)
+        titles = llm.build_title_inputs(normalized_records(records), patterns)
 
         self.assertEqual(titles[0].record_id, "ESMO-1")
         self.assertEqual(titles[0].abstract_number, "LBA7")

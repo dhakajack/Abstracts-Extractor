@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create and send Outlook mail-merge drafts from an enriched ASCO workbook."""
+"""Create and send Outlook mail-merge drafts from an enriched outreach workbook."""
 
 from __future__ import annotations
 
@@ -73,6 +73,27 @@ class SendResult:
         if isinstance(other, int):
             return self.sent == other
         return super().__eq__(other)
+
+
+@dataclass(frozen=True)
+class PreflightReport:
+    input_path: Path
+    sheet_name: str
+    rows_checked: int
+    sendable_rows: int
+    skipped_rows: int
+    already_sent_rows: int
+    template_path: Path
+    template_id: str
+    subject: str
+    reply_to: str
+    referenced_columns: tuple[str, ...]
+    recipient_column: str
+    rows_with_recipients: int
+    tracking_columns_present: bool
+    missing_tracking_columns: tuple[str, ...]
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 class OutlookAdapter(Protocol):
@@ -267,6 +288,20 @@ def render_text(text: str, row: dict[str, str], escape: bool) -> str:
     return re.sub(r"\{\{\s*([^#/][^}]*)\}\}", placeholder, rendered)
 
 
+def template_referenced_columns(template: MailTemplate) -> tuple[str, ...]:
+    text = f"{template.subject}\n{template.body_html}"
+    fields: set[str] = set()
+    for match in re.finditer(r"\{\{#if\s+([^}]+)\}\}", text):
+        field = match.group(1).strip()
+        if field:
+            fields.add(field)
+    for match in re.finditer(r"\{\{\s*([^#/][^}]*)\}\}", text):
+        field = match.group(1).strip()
+        if field:
+            fields.add(field)
+    return tuple(sorted(fields, key=str.casefold))
+
+
 def require_columns(columns: Iterable[str], row: dict[str, str]) -> None:
     missing = [column for column in columns if column not in row]
     if missing:
@@ -309,6 +344,19 @@ def load_workbook_for_update(path: Path) -> tuple[Any, Any, Any, list[str], dict
     return workbook, sheet, value_sheet, headers, columns
 
 
+def load_workbook_for_read(path: Path) -> tuple[Any, Any, list[str], dict[str, int]]:
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise RuntimeError("openpyxl is required. Install with: python -m pip install openpyxl") from exc
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    sheet = workbook.active
+    headers = [clean_cell(cell.value) for cell in sheet[1]]
+    columns = {normalized_header(value): index + 1 for index, value in enumerate(headers) if normalized_header(value)}
+    return workbook, sheet, headers, columns
+
+
 def ensure_tracking_columns(sheet: Any, headers: list[str], columns: dict[str, int]) -> dict[str, int]:
     try:
         from openpyxl.styles import Font
@@ -347,6 +395,169 @@ def write_tracking(sheet: Any, row_number: int, columns: dict[str, int], values:
         alignment.wrap_text = True
         alignment.vertical = "top"
         cell.alignment = alignment
+
+
+def preflight_workbook(
+    input_path: Path,
+    template_path: Path,
+    email_column: str = DEFAULT_EMAIL_COLUMN,
+) -> PreflightReport:
+    template = parse_template(template_path)
+    _workbook, sheet, headers, columns = load_workbook_for_read(input_path)
+    referenced_columns = template_referenced_columns(template)
+    normalized_columns = {normalized_header(header): header for header in headers if header}
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    for column in referenced_columns:
+        if normalized_header(column) not in columns:
+            errors.append(f"Template references missing workbook column: {column}")
+
+    email_key = normalized_header(email_column)
+    if email_key not in columns:
+        errors.append(f"Required recipient column is missing: {email_column}")
+
+    missing_tracking = tuple(column for column in TRACKING_COLUMNS if normalized_header(column) not in columns)
+    if missing_tracking:
+        warnings.append(
+            "Tracking columns are missing and would be added by draft/send commands: "
+            + ", ".join(missing_tracking)
+        )
+
+    rows_checked = max(0, sheet.max_row - 1)
+    rows_with_recipients = 0
+    sendable_rows = 0
+    already_sent_rows = 0
+    draft_exists_rows = 0
+    no_email_rows = 0
+    duplicate_rows = 0
+    seen_recipients: set[str] = set()
+
+    for row_number in range(2, sheet.max_row + 1):
+        if email_key in columns:
+            email_values = split_emails(value_cell(sheet, row_number, columns[email_key]))
+        else:
+            email_values = []
+        recipient_keys = [normalize_email(value) for value in email_values]
+        if email_values:
+            rows_with_recipients += 1
+
+        sent = False
+        sent_key = normalized_header("email_sent")
+        if sent_key in columns:
+            sent = truthy(sheet.cell(row=row_number, column=columns[sent_key]).value)
+        if sent:
+            already_sent_rows += 1
+            seen_recipients.update(recipient_keys)
+            continue
+
+        entry_id = ""
+        entry_key = normalized_header("email_outlook_entry_id")
+        if entry_key in columns:
+            entry_id = value_cell(sheet, row_number, columns[entry_key])
+        if entry_id:
+            draft_exists_rows += 1
+            seen_recipients.update(recipient_keys)
+            continue
+
+        if not email_values:
+            no_email_rows += 1
+            continue
+
+        if any(key in seen_recipients for key in recipient_keys):
+            duplicate_rows += 1
+            continue
+
+        seen_recipients.update(recipient_keys)
+        sendable_rows += 1
+
+    skipped_rows = rows_checked - sendable_rows
+    if no_email_rows:
+        warnings.append(f"{no_email_rows} row(s) have no recipient email and would be skipped")
+    if duplicate_rows:
+        warnings.append(f"{duplicate_rows} row(s) have duplicate recipients and would be skipped")
+    if draft_exists_rows:
+        warnings.append(f"{draft_exists_rows} row(s) already have draft EntryIDs and would be skipped")
+    if already_sent_rows:
+        warnings.append(f"{already_sent_rows} row(s) are already marked sent")
+
+    missing_image_errors = template_image_errors(template.body_html, template_path)
+    errors.extend(missing_image_errors)
+
+    return PreflightReport(
+        input_path=input_path,
+        sheet_name=sheet.title,
+        rows_checked=rows_checked,
+        sendable_rows=sendable_rows,
+        skipped_rows=skipped_rows,
+        already_sent_rows=already_sent_rows,
+        template_path=template_path,
+        template_id=template.template_id,
+        subject=template.subject,
+        reply_to=template.reply_to,
+        referenced_columns=referenced_columns,
+        recipient_column=normalized_columns.get(email_key, email_column),
+        rows_with_recipients=rows_with_recipients,
+        tracking_columns_present=not missing_tracking,
+        missing_tracking_columns=missing_tracking,
+        errors=tuple(errors),
+        warnings=tuple(warnings),
+    )
+
+
+def template_image_errors(body_html: str, template_path: Path) -> list[str]:
+    errors: list[str] = []
+    for match in IMG_SRC_RE.finditer(body_html):
+        cleaned_src = html.unescape(match.group(3).strip())
+        if image_src_is_passthrough(cleaned_src):
+            continue
+        path = resolve_image_path(cleaned_src, template_path)
+        if not path.exists():
+            errors.append(f"Template image not found: {cleaned_src} resolved to {path}")
+    return errors
+
+
+def print_preflight_report(report: PreflightReport, stream: Any = sys.stdout) -> None:
+    status = "FAIL" if report.errors else "PASS"
+    print(f"Template/workbook preflight: {status}", file=stream)
+    print("", file=stream)
+    print("Workbook:", file=stream)
+    print(f"  input: {report.input_path}", file=stream)
+    print(f"  sheet: {report.sheet_name}", file=stream)
+    print(f"  rows checked: {report.rows_checked}", file=stream)
+    print(f"  sendable rows: {report.sendable_rows}", file=stream)
+    print(f"  skipped rows: {report.skipped_rows}", file=stream)
+    print("", file=stream)
+    print("Template:", file=stream)
+    print(f"  file: {report.template_path}", file=stream)
+    print(f"  template_id: {report.template_id}", file=stream)
+    print(f"  subject: {report.subject}", file=stream)
+    print(f"  reply_to: {report.reply_to or '(none)'}", file=stream)
+    referenced = ", ".join(report.referenced_columns) if report.referenced_columns else "(none)"
+    print(f"  referenced columns: {referenced}", file=stream)
+    print("", file=stream)
+    print("Email:", file=stream)
+    print(f"  recipient column: {report.recipient_column}", file=stream)
+    print(f"  rows with recipients: {report.rows_with_recipients}", file=stream)
+    print(f"  rows already sent: {report.already_sent_rows}", file=stream)
+    print("", file=stream)
+    print("Tracking:", file=stream)
+    tracking_status = "yes" if report.tracking_columns_present else "no"
+    print(f"  tracking columns present: {tracking_status}", file=stream)
+    if report.missing_tracking_columns:
+        print(f"  missing tracking columns: {', '.join(report.missing_tracking_columns)}", file=stream)
+    if report.errors:
+        print("", file=stream)
+        print("Errors:", file=stream)
+        for error in report.errors:
+            print(f"  - {error}", file=stream)
+    if report.warnings:
+        print("", file=stream)
+        print("Warnings:", file=stream)
+        for warning in report.warnings:
+            print(f"  - {warning}", file=stream)
+    print("", file=stream)
+    print("No drafts were created. No emails were sent.", file=stream)
 
 
 def draft_messages(
@@ -584,6 +795,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
 
+    validate = subparsers.add_parser("validate", help="Validate workbook/template readiness without Outlook side effects")
+    validate.add_argument("--input", type=Path, required=True, help="Workbook containing recipient variables")
+    validate.add_argument("--template", type=Path, required=True, help="Template file with headers and HTML body")
+    validate.add_argument("--email-column", default=DEFAULT_EMAIL_COLUMN)
+
     draft = subparsers.add_parser("draft", help="Create Outlook drafts and update tracking columns")
     draft.add_argument("--input", type=Path, required=True, help="Workbook containing recipient variables")
     draft.add_argument("--out", type=Path, required=True, help="Output workbook with email tracking")
@@ -608,6 +824,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.action == "validate":
+            report = preflight_workbook(args.input, args.template, email_column=args.email_column)
+            print_preflight_report(report)
+            return 1 if report.errors else 0
         adapter = RealOutlookAdapter()
         if args.action == "draft":
             count = draft_messages(

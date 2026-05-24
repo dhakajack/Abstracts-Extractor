@@ -31,7 +31,7 @@ import pycountry
 ASCO_GRAPHQL_URL = "https://api.asco.org/graphql"
 ASCO_API_KEY = "da2-wgzqv6hk3bea3axyz6hslo33my"
 DEFAULT_USER_AGENT = (
-    "ASCO abstract research script/0.1 "
+    "MeetingRecordCollector/0.1 "
     "(courteous academic collection; contact: local user)"
 )
 COUNTRY_ALIASES = {
@@ -431,9 +431,12 @@ def person_record(person: dict[str, Any]) -> dict[str, Any]:
     affiliation = person.get("publicationOrganization")
     record = {
         "order": person.get("order"),
-        "role": person.get("role"),
-        "name": person.get("displayName"),
-        "affiliation": affiliation,
+        "role": clean_text(person.get("role")),
+        "name": clean_text(person.get("displayName")),
+        "affiliation": clean_text(affiliation),
+        "location": "",
+        "city": "",
+        "country": "",
     }
     record.update(derive_location_from_affiliation(affiliation))
     return record
@@ -464,7 +467,7 @@ def asco_detail_to_record(raw_detail: dict[str, Any], search_hit: dict[str, Any]
         "abstract_number": clean_text(abstract_number),
         "title": html_to_text(title_html),
         "authors": authors,
-        "url": asco_url(result.get("url")),
+        "url": clean_text(asco_url(result.get("url"))),
         "doi": doi,
         "journal_citation": abstract.get("journalCitation"),
         "meeting": compact_dict({
@@ -514,7 +517,7 @@ def asco_detail_to_record(raw_detail: dict[str, Any], search_hit: dict[str, Any]
             "source_errors": response.get("errors") or [],
         }),
     }
-    return compact_dict(record)
+    return record
 
 
 def load_existing_ids(path: Path) -> set[str]:
@@ -536,6 +539,7 @@ def load_existing_ids(path: Path) -> set[str]:
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    meeting_records.require_valid_json_record(record)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
@@ -559,7 +563,7 @@ def fetch_jco_metadata(doi: str, cache_dir: Path, delay: float, jitter: float, r
     request = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; ASCO abstract research script/0.1)",
+            "User-Agent": "Mozilla/5.0 (compatible; MeetingRecordCollector/0.1)",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
     )

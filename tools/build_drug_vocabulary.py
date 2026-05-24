@@ -28,7 +28,7 @@ from typing import Any, Iterable
 CHEMBL_API_BASE = "https://www.ebi.ac.uk/chembl/api/data"
 OLS_API_BASE = "https://www.ebi.ac.uk/ols4/api"
 DEFAULT_USER_AGENT = (
-    "ASCO abstract research script/0.1 "
+    "MeetingRecordCollector/0.1 "
     "(courteous academic collection; contact: local user)"
 )
 

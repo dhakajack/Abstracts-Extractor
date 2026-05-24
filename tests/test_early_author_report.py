@@ -11,6 +11,36 @@ import early_author_report as early
 import title_drug_report as title_report
 
 
+def normalized_records(records):
+    return [normalized_record(record) for record in records]
+
+
+def normalized_record(record):
+    value = {
+        "url": "",
+        "meeting": {},
+        "session": {},
+        "abstract": {},
+        "source_metadata": {},
+        **record,
+    }
+    value["authors"] = [normalized_author(author, index + 1) for index, author in enumerate(value.get("authors", []))]
+    return value
+
+
+def normalized_author(author, order):
+    return {
+        "name": "",
+        "affiliation": "",
+        "location": "",
+        "city": "",
+        "country": "",
+        "order": order,
+        "role": "",
+        **author,
+    }
+
+
 class EarlyAuthorReportTest(unittest.TestCase):
     def test_report_columns_put_outreach_fields_first_and_preserve_all_columns(self):
         expected_outreach_columns = [
@@ -330,7 +360,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         }
         blocked = {"unfractionatedheparin"}
 
-        rows = early.build_rows(records, drug_entries, metadata, llm_mentions, blocked)
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, llm_mentions, blocked)
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "DrugB", "DrugD", "XYZ-001"])
         self.assertEqual([row["early_development_tier"] for row in rows], [
@@ -380,7 +410,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
         llm_mentions = {"ESMO-1": [early.LlmOnlyMention("ESMO-1", "XYZ-001", (), "high", "specific code")]}
 
-        rows = early.build_rows(records, drug_entries, metadata, llm_mentions)
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, llm_mentions)
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "XYZ-001"])
         self.assertEqual(rows[0]["record_id"], "ESMO-1")
@@ -419,7 +449,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         drug_entries = [title_report.DrugEntry("DrugA", ())]
         metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
 
-        rows = early.build_rows(records, drug_entries, metadata, {})
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, {})
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["first_author_city"], "New York")
@@ -484,7 +514,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             ]
         }
 
-        rows = early.build_rows(records, drug_entries, metadata, llm_mentions)
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, llm_mentions)
 
         self.assertEqual(rows, [])
 
@@ -523,7 +553,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         }
 
         rows = early.build_rows(
-            records,
+            normalized_records(records),
             drug_entries,
             metadata,
             llm_mentions,
@@ -559,7 +589,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "drugb": early.DrugMetadata("CHEMBL_B", "DrugB", "1.0"),
         }
 
-        rows = early.build_rows(records, drug_entries, metadata, {})
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, {})
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA"])
         self.assertEqual(rows[0]["all_chembl_drugs"], "DrugA")
@@ -581,7 +611,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "drugb": early.DrugMetadata("CHEMBL_B", "DrugB", "1.0"),
         }
 
-        rows = early.build_rows(records, drug_entries, metadata, {})
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, {})
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "DrugB"])
 
@@ -603,7 +633,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             ]
         }
 
-        rows = early.build_rows(records, [], {}, llm_mentions)
+        rows = early.build_rows(normalized_records(records), [], {}, llm_mentions)
 
         self.assertEqual([row["drug_name"] for row in rows], ["ABC-123"])
         self.assertEqual(rows[0]["llm_synonyms"], "XYZ-001")
@@ -680,7 +710,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "deruxtecan": early.DrugMetadata("CHEMBL_PAYLOAD", "DERUXTECAN", "1.0"),
         }
 
-        rows = early.build_rows(records, drug_entries, metadata, {})
+        rows = early.build_rows(normalized_records(records), drug_entries, metadata, {})
 
         self.assertEqual([row["drug_name"] for row in rows], ["TRASTUZUMAB DERUXTECAN"])
         self.assertEqual(rows[0]["all_chembl_drugs"], "TRASTUZUMAB DERUXTECAN")

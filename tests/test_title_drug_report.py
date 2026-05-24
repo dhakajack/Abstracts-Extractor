@@ -11,6 +11,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import title_drug_report as report
 
 
+def normalized_records(records):
+    return [normalized_record(record) for record in records]
+
+
+def normalized_record(record):
+    value = {
+        "url": "",
+        "meeting": {},
+        "session": {},
+        "abstract": {},
+        "source_metadata": {},
+        **record,
+    }
+    value["authors"] = [normalized_author(author, index + 1) for index, author in enumerate(value.get("authors", []))]
+    return value
+
+
+def normalized_author(author, order):
+    return {
+        "name": "",
+        "affiliation": "",
+        "location": "",
+        "city": "",
+        "country": "",
+        "order": order,
+        "role": "",
+        **author,
+    }
+
+
 class TitleReportTest(unittest.TestCase):
     def test_drug_matching_is_case_insensitive_boundary_aware_and_canonical(self):
         entries = [
@@ -84,7 +114,7 @@ class TitleReportTest(unittest.TestCase):
         ]
         args = argparse.Namespace(first_author=None, author=None, drug=None)
         rows = report.build_rows(
-            records,
+            normalized_records(records),
             [report.DrugEntry("darolutamide", ()), report.DrugEntry("QLF31907", ())],
             args,
         )
@@ -109,7 +139,7 @@ class TitleReportTest(unittest.TestCase):
         ]
         args = argparse.Namespace(first_author=None, author=None, drug=None)
 
-        rows = report.build_rows(records, [report.DrugEntry("XYZ-001", ())], args)
+        rows = report.build_rows(normalized_records(records), [report.DrugEntry("XYZ-001", ())], args)
 
         self.assertEqual(rows[0]["abstract_number"], "LBA7")
         self.assertEqual(rows[0]["title"], "First-in-human study of XYZ-001 in melanoma.")

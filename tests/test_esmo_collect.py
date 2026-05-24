@@ -180,17 +180,18 @@ class EsmoCollectTest(unittest.TestCase):
         )
         serialized = json.dumps(record)
 
+        self.assertEqual(meeting_records.validate_json_record(record), [])
         self.assertEqual(record["record_id"], "ESMO2025-550")
         self.assertEqual(record["abstract_number"], "CN14")
         self.assertEqual(record["title"], "A mobile app-supported study of osimertinib")
         self.assertEqual(record["authors"][0]["name"], "Yasemin Ciraci Yasar")
-        self.assertNotIn("affiliation", record["authors"][0])
+        self.assertEqual(record["authors"][0]["affiliation"], "")
         self.assertEqual(record["authors"][0]["location"], "Erzurum, Turkiye")
         self.assertEqual(record["authors"][0]["city"], "Erzurum")
         self.assertEqual(record["authors"][0]["country"], "Türkiye")
         self.assertEqual([author["name"] for author in record["authors"]], ["Yasemin Ciraci Yasar", "Mehtap Tan"])
         self.assertEqual(record["source_metadata"]["presentation_topic"], "NSCLC, metastatic")
-        self.assertNotIn("affiliation", record["source_metadata"]["speakers"][0])
+        self.assertEqual(record["source_metadata"]["speakers"][0]["affiliation"], "")
         self.assertEqual(record["source_metadata"]["speakers"][0]["location"], "Erzurum, Turkiye")
         self.assertEqual(record["abstract"]["section_headings"], ["Background", "Methods"])
         self.assertNotIn("This full abstract body", serialized)
@@ -206,6 +207,7 @@ class EsmoCollectTest(unittest.TestCase):
             "https://cslide.ctimeetingtech.com",
         )
 
+        self.assertEqual(meeting_records.validate_json_record(record), [])
         self.assertEqual(record["abstract_number"], "1603MO")
         self.assertEqual(record["title"], "Adjuvant cemiplimab in melanoma")
         self.assertEqual(record["session"]["name"], "Mini oral session: Melanoma")
@@ -225,6 +227,7 @@ class EsmoCollectTest(unittest.TestCase):
             meeting_name_value="ESMO TAT",
         )
 
+        self.assertEqual(meeting_records.validate_json_record(record), [])
         self.assertEqual(record["record_id"], "TAT2025-2025")
         self.assertEqual(record["abstract_number"], "")
         self.assertEqual(record["title"], "2025: The year that changed oncology practice")

@@ -25,6 +25,7 @@ OUTPUT_COLUMNS = [
     "citeline_match_reason",
     "citeline_match_warnings",
 ]
+CUSTOMIZATION_COLUMN = "customization"
 
 
 def clean_cell(value: Any) -> str:
@@ -243,6 +244,20 @@ def query_from_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matc
     )
 
 
+def ensure_customization_column(sheet: Any) -> None:
+    try:
+        from openpyxl.styles import Font
+    except ImportError as exc:
+        raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
+
+    headers = [sheet.cell(row=1, column=index).value for index in range(1, sheet.max_column + 1)]
+    if any(normalized_header(value) == normalized_header(CUSTOMIZATION_COLUMN) for value in headers):
+        return
+    sheet.insert_cols(1)
+    cell = sheet.cell(row=1, column=1, value=CUSTOMIZATION_COLUMN)
+    cell.font = Font(bold=True)
+
+
 def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
     try:
         from openpyxl import load_workbook
@@ -253,6 +268,7 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
     citeline_records, source_warnings = load_citeline_records(citeline_export)
     workbook = load_workbook(early_report)
     sheet = workbook.active
+    ensure_customization_column(sheet)
     headers = [cell.value for cell in sheet[1]]
     columns = {normalized_header(value): index + 1 for index, value in enumerate(headers)}
     first_author_col = columns.get("firstauthor")

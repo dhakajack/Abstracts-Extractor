@@ -26,16 +26,26 @@ class MeetingRecordsTest(unittest.TestCase):
                     "order": 1,
                     "role": "Author",
                 },
-                {"name": "Second Author", "affiliation": "Other Center", "order": 2},
+                {
+                    "name": "Second Author",
+                    "affiliation": "Other Center",
+                    "location": "",
+                    "city": "",
+                    "country": "",
+                    "order": 2,
+                    "role": "Author",
+                },
             ],
             "url": "https://asco.example/abstract/ASCO-P1",
             "doi": "10.1200/test",
             "journal_citation": "J Clin Oncol test",
             "meeting": {"name": "ASCO Annual Meeting", "year": 2026},
             "session": {"name": "Developmental Therapeutics"},
+            "abstract": {"text": "Abstract text"},
             "source_metadata": {"uid": "uid-1"},
         }
 
+        self.assertEqual(meeting_records.validate_json_record(raw), [])
         record = meeting_records.from_json_record(raw)
 
         self.assertEqual(record.source, "asco")
@@ -55,8 +65,30 @@ class MeetingRecordsTest(unittest.TestCase):
         self.assertEqual(record.source_metadata["uid"], "uid-1")
 
     def test_rejects_non_normalized_record(self):
-        with self.assertRaisesRegex(ValueError, "Unsupported meeting record schema"):
+        with self.assertRaisesRegex(ValueError, "Invalid meeting_record.v1 record"):
             meeting_records.from_json_record({"record_id": "old-shape", "title": "Study title"})
+
+    def test_validation_rejects_legacy_top_level_fields(self):
+        raw = self.valid_record()
+        raw["presentation_id"] = "old-id"
+        raw["asco_url"] = "https://old.example"
+
+        errors = meeting_records.validate_json_record(raw)
+
+        self.assertIn("forbidden legacy field: presentation_id", errors)
+        self.assertIn("forbidden legacy field: asco_url", errors)
+
+    def test_validation_rejects_missing_required_fields(self):
+        raw = self.valid_record()
+        del raw["source_metadata"]
+
+        self.assertEqual(errors_without_prefix(meeting_records.validate_json_record(raw)), ["missing required field: source_metadata"])
+
+    def test_validation_rejects_old_author_fields(self):
+        raw = self.valid_record()
+        raw["authors"][0]["publicationOrganization"] = "Old affiliation"
+
+        self.assertIn("authors[1] uses forbidden legacy field: publicationOrganization", meeting_records.validate_json_record(raw))
 
     def test_normalized_record_coerces_to_meeting_record(self):
         raw = {
@@ -72,6 +104,8 @@ class MeetingRecordsTest(unittest.TestCase):
                     "location": "Barcelona, Spain",
                     "city": "Barcelona",
                     "country": "Spain",
+                    "order": 1,
+                    "role": "Author",
                 }
             ],
             "url": "https://example.org/esmo/LBA7",
@@ -116,7 +150,22 @@ class MeetingRecordsTest(unittest.TestCase):
             "record_id": "AACR-1",
             "abstract_number": "CT001",
             "title": "Study title",
-            "authors": [{"name": "Only Author"}],
+            "authors": [
+                {
+                    "name": "Only Author",
+                    "affiliation": "",
+                    "location": "",
+                    "city": "",
+                    "country": "",
+                    "order": 1,
+                    "role": "Author",
+                }
+            ],
+            "url": "",
+            "meeting": {},
+            "session": {},
+            "abstract": {},
+            "source_metadata": {},
         }
 
         record = meeting_records.from_json_record(raw)
@@ -136,13 +185,47 @@ class MeetingRecordsTest(unittest.TestCase):
             "source": "ash",
             "record_id": "ASH-e23012",
             "abstract_number": "e23012",
-            "title": {"text": "Study title"},
+            "title": "Study title",
+            "authors": [],
+            "url": "",
+            "meeting": {},
+            "session": {},
+            "abstract": {},
+            "source_metadata": {},
         }
 
         record = meeting_records.from_json_record(raw)
 
         self.assertEqual(record.abstract_number, "e23012")
         self.assertEqual(record.title, "Study title")
+
+    def valid_record(self):
+        return {
+            "schema_version": meeting_records.SCHEMA_VERSION,
+            "source": "test",
+            "record_id": "TEST-1",
+            "title": "Study title",
+            "authors": [
+                {
+                    "name": "First Author",
+                    "affiliation": "",
+                    "location": "",
+                    "city": "",
+                    "country": "",
+                    "order": 1,
+                    "role": "Author",
+                }
+            ],
+            "url": "",
+            "meeting": {},
+            "session": {},
+            "abstract": {},
+            "source_metadata": {},
+        }
+
+
+def errors_without_prefix(errors):
+    return errors
 
 
 if __name__ == "__main__":

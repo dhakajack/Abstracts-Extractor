@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 import zipfile
+import io
 from pathlib import Path
 
 import sys
@@ -111,6 +112,101 @@ class OutlookMailMergeTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "missing"):
             merge.render_message(template, {"first_author": "Alice"})
+
+    def test_preflight_passes_complete_workbook_without_mutating_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            template_path = directory_path / "template.html"
+            write_template(
+                template_path,
+                """Subject: Visit us, {{first_author}}
+Template-Id: test-template-v1
+Reply-To: replies@example.test
+
+{{#if customization}}<p>{{customization}}</p>{{/if}}
+<p>{{drug_name}}</p>
+""",
+            )
+            write_workbook(
+                input_path,
+                [
+                    "customization",
+                    "first_author",
+                    "drug_name",
+                    "all_email_addresses",
+                    *merge.TRACKING_COLUMNS,
+                ],
+                [["Nice work", "Alice Smith", "DrugA", "alice@example.test", *[""] * len(merge.TRACKING_COLUMNS)]],
+            )
+            before = input_path.read_bytes()
+
+            report = merge.preflight_workbook(input_path, template_path)
+            after = input_path.read_bytes()
+
+        self.assertEqual(report.errors, ())
+        self.assertEqual(report.rows_checked, 1)
+        self.assertEqual(report.sendable_rows, 1)
+        self.assertEqual(report.rows_with_recipients, 1)
+        self.assertEqual(report.reply_to, "replies@example.test")
+        self.assertTrue(report.tracking_columns_present)
+        self.assertIn("customization", report.referenced_columns)
+        self.assertEqual(before, after)
+
+    def test_preflight_report_prints_reply_to(self):
+        report = merge.PreflightReport(
+            input_path=Path("input.xlsx"),
+            sheet_name="Sheet",
+            rows_checked=1,
+            sendable_rows=1,
+            skipped_rows=0,
+            already_sent_rows=0,
+            template_path=Path("template.html"),
+            template_id="template-v1",
+            subject="Hello",
+            reply_to="replies@example.test",
+            referenced_columns=("first_author",),
+            recipient_column="all_email_addresses",
+            rows_with_recipients=1,
+            tracking_columns_present=True,
+            missing_tracking_columns=(),
+        )
+        stream = io.StringIO()
+
+        merge.print_preflight_report(report, stream)
+
+        self.assertIn("reply_to: replies@example.test", stream.getvalue())
+
+    def test_preflight_fails_for_missing_customization_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            template_path = directory_path / "template.html"
+            write_template(
+                template_path,
+                """Subject: Visit us, {{first_author}}
+Template-Id: test-template-v1
+
+{{#if customization}}<p>{{customization}}</p>{{/if}}
+""",
+            )
+            write_workbook(input_path, ["first_author", "all_email_addresses"], [["Alice Smith", "alice@example.test"]])
+
+            report = merge.preflight_workbook(input_path, template_path)
+
+        self.assertIn("Template references missing workbook column: customization", report.errors)
+
+    def test_preflight_reports_missing_recipient_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            input_path = directory_path / "input.xlsx"
+            template_path = directory_path / "template.html"
+            write_template(template_path)
+            write_workbook(input_path, ["first_author", "abstract_number", "drug_name"], [["Alice Smith", "1001", "DrugA"]])
+
+            report = merge.preflight_workbook(input_path, template_path)
+
+        self.assertIn("Required recipient column is missing: all_email_addresses", report.errors)
 
     def test_draft_creates_outlook_draft_and_tracking_columns(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -567,7 +567,7 @@ def join_unique(values: Iterable[str], limit: int = 5) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True, help="Citeline-enriched ASCO workbook")
+    parser.add_argument("--input", type=Path, required=True, help="Citeline-enriched outreach workbook")
     parser.add_argument("--out", type=Path, required=True, help="Output workbook with ASCO/member emails")
     parser.add_argument("--profile-dir", type=Path, default=Path("data/asco_member/playwright_profile"))
     parser.add_argument("--cache-db", type=Path, default=Path("data/asco_member/asco_member_lookup.sqlite"))

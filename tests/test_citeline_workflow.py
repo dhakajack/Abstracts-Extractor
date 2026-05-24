@@ -123,7 +123,10 @@ class CitelineWorkflowTest(unittest.TestCase):
             count_index = headers.index("citeline_candidate_count")
 
         self.assertEqual(matched, 1)
-        self.assertEqual([row[0] for row in rows[1:]], ["Alice Smith", "Bob Jones", "Carol Lee", "Dana Ng", "Eve Patel"])
+        self.assertEqual(headers[0], "customization")
+        self.assertEqual(headers[1], "first_author")
+        self.assertEqual([row[0] for row in rows[1:]], [None, None, None, None, None])
+        self.assertEqual([row[1] for row in rows[1:]], ["Alice Smith", "Bob Jones", "Carol Lee", "Dana Ng", "Eve Patel"])
         self.assertEqual(rows[1][email_index], "alice@example.test")
         self.assertEqual(rows[1][status_index], "matched_email")
         self.assertEqual(rows[2][status_index], "matched_no_email")
@@ -131,6 +134,27 @@ class CitelineWorkflowTest(unittest.TestCase):
         self.assertEqual(rows[3][count_index], 2)
         self.assertEqual(rows[4][status_index], "no_match")
         self.assertEqual(rows[5][status_index], "no_match")
+
+    def test_merge_does_not_duplicate_existing_customization_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            early_path = directory_path / "early.xlsx"
+            citeline_path = directory_path / "citeline.xlsx"
+            out_path = directory_path / "merged.xlsx"
+
+            write_workbook(early_path, ["customization", "first_author"], [["Personal note", "Alice Smith"]])
+            write_workbook(
+                citeline_path,
+                ["Investigator Full Name", "Email Address"],
+                [["Alice Smith", "alice@example.test"]],
+            )
+
+            merge.merge_emails(early_path, citeline_path, out_path)
+            headers, rows = read_workbook(out_path)
+
+        self.assertEqual(headers.count("customization"), 1)
+        self.assertEqual(headers[0], "customization")
+        self.assertEqual(rows[0][0], "Personal note")
 
     def test_name_normalization_handles_last_comma_first(self):
         self.assertEqual(merge.compact_key("Van Laethem, Jean-Luc"), merge.compact_key("Jean Luc Van Laethem"))
@@ -163,7 +187,8 @@ class CitelineWorkflowTest(unittest.TestCase):
             headers, rows = read_workbook(out_path)
 
         self.assertEqual(matched, 2)
-        self.assertEqual([row[0] for row in rows], ["Timothy Anthony Yap", "Michael Bonner B. Foote"])
+        first_author_index = headers.index("first_author")
+        self.assertEqual([row[first_author_index] for row in rows], ["Timothy Anthony Yap", "Michael Bonner B. Foote"])
         self.assertEqual(rows[0][headers.index("citeline_email")], "timothy@example.test")
         self.assertEqual(rows[1][headers.index("citeline_email")], "michael@example.test")
         self.assertEqual(rows[0][headers.index("citeline_selected_name")], "Timothy A Yap")
@@ -204,7 +229,8 @@ class CitelineWorkflowTest(unittest.TestCase):
             headers, rows = read_workbook(out_path)
 
         self.assertEqual(matched, 2)
-        self.assertEqual([row[0] for row in rows], ["Elena Garralda", "Ana Oaknin"])
+        first_author_index = headers.index("first_author")
+        self.assertEqual([row[first_author_index] for row in rows], ["Elena Garralda", "Ana Oaknin"])
         self.assertEqual(rows[0][headers.index("citeline_email")], "elena@example.test")
         self.assertEqual(rows[1][headers.index("citeline_email")], "ana@example.test")
         self.assertEqual(rows[0][headers.index("citeline_selected_name")], "Elena Garralda Cabanas")
