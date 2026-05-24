@@ -15,6 +15,7 @@ import random
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+import pycountry
+
 
 ASCO_GRAPHQL_URL = "https://api.asco.org/graphql"
 ASCO_API_KEY = "da2-wgzqv6hk3bea3axyz6hslo33my"
@@ -30,6 +33,18 @@ DEFAULT_USER_AGENT = (
     "ASCO abstract research script/0.1 "
     "(courteous academic collection; contact: local user)"
 )
+COUNTRY_ALIASES = {
+    "hong kong": ("Hong Kong", "HKG", "HK"),
+    "south korea": ("South Korea", "KOR", "KR"),
+    "taiwan, china": ("Taiwan, China", "TWN", "TW"),
+    "turkiye": ("Türkiye", "TUR", "TR"),
+    "turkey": ("Türkiye", "TUR", "TR"),
+    "uk": ("United Kingdom", "GBR", "GB"),
+    "u.k.": ("United Kingdom", "GBR", "GB"),
+    "usa": ("United States", "USA", "US"),
+    "u.s.": ("United States", "USA", "US"),
+    "u.s.a.": ("United States", "USA", "US"),
+}
 
 SEARCH_QUERY = """
 query SearchAscoAbstracts(
@@ -348,6 +363,81 @@ def jco_url(doi: str | None) -> str | None:
     return f"https://ascopubs.org/doi/{doi}" if doi else None
 
 
+def clean_text(value: Any | None) -> str:
+    return str(value or "").strip()
+
+
+def ascii_key(value: str) -> str:
+    value = unicodedata.normalize("NFKD", clean_text(value))
+    value = "".join(character for character in value if not unicodedata.combining(character))
+    value = re.sub(r"[^a-z0-9]+", " ", value.casefold())
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def lookup_country(value: str) -> tuple[str, str, str] | None:
+    cleaned = clean_text(value)
+    key = ascii_key(cleaned)
+    if not key:
+        return None
+    if key in COUNTRY_ALIASES:
+        return COUNTRY_ALIASES[key]
+    try:
+        country = pycountry.countries.lookup(cleaned)
+    except LookupError:
+        return None
+    return country.name, country.alpha_3, country.alpha_2
+
+
+def subdivision_matches(value: str, country_alpha2: str) -> bool:
+    key = ascii_key(value)
+    if not key or not country_alpha2:
+        return False
+    for subdivision in pycountry.subdivisions.get(country_code=country_alpha2):
+        names = {
+            ascii_key(subdivision.name),
+            ascii_key(subdivision.code.split("-")[-1]),
+        }
+        if key in names:
+            return True
+    return False
+
+
+def derive_location_from_affiliation(affiliation: str | None) -> dict[str, str]:
+    parts = [part.strip(" .") for part in clean_text(affiliation).split(",") if part.strip(" .")]
+    if len(parts) < 2:
+        return {}
+
+    last = parts[-1]
+    for country_name, alpha2 in (("United States", "US"), ("Canada", "CA")):
+        if subdivision_matches(last, alpha2):
+            return {"location": ", ".join(parts[-2:]), "city": parts[-2], "country": country_name}
+
+    country = lookup_country(last)
+    if country:
+        country_name, _iso3, alpha2 = country
+        if len(parts) >= 3 and subdivision_matches(parts[-2], alpha2):
+            city = parts[-3]
+            location_parts = parts[-3:]
+        else:
+            city = parts[-2]
+            location_parts = parts[-2:]
+        return {"location": ", ".join(location_parts), "city": city, "country": country_name}
+
+    return {}
+
+
+def person_record(person: dict[str, Any]) -> dict[str, Any]:
+    affiliation = person.get("publicationOrganization")
+    record = {
+        "order": person.get("order"),
+        "role": person.get("role"),
+        "name": person.get("displayName"),
+        "affiliation": affiliation,
+    }
+    record.update(derive_location_from_affiliation(affiliation))
+    return record
+
+
 def normalize_detail(raw_detail: dict[str, Any], search_hit: dict[str, Any] | None = None) -> dict[str, Any]:
     response = raw_detail.get("data", {}).get("presentation") or {}
     result = response.get("result") or {}
@@ -358,24 +448,8 @@ def normalize_detail(raw_detail: dict[str, Any], search_hit: dict[str, Any] | No
     doi = abstract.get("doi")
 
     title_html = abstract.get("abstractTitle") or presentation.get("title") or result.get("title")
-    authors = [
-        {
-            "order": author.get("order"),
-            "role": author.get("role"),
-            "name": author.get("displayName"),
-            "affiliation": author.get("publicationOrganization"),
-        }
-        for author in abstract.get("authors") or []
-    ]
-    speakers = [
-        {
-            "order": speaker.get("order"),
-            "role": speaker.get("role"),
-            "name": speaker.get("displayName"),
-            "affiliation": speaker.get("publicationOrganization"),
-        }
-        for speaker in presentation.get("speakers") or []
-    ]
+    authors = [person_record(author) for author in abstract.get("authors") or []]
+    speakers = [person_record(speaker) for speaker in presentation.get("speakers") or []]
 
     record = {
         "presentation_id": result.get("contentId"),

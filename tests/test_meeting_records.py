@@ -15,7 +15,15 @@ class MeetingRecordsTest(unittest.TestCase):
             "abstract_number": "1001",
             "title_text": "Phase 1 study of DrugA.",
             "authors": [
-                {"name": "First Author", "affiliation": "Cancer Center, Boston, MA", "order": 1, "role": "Author"},
+                {
+                    "name": "First Author",
+                    "affiliation": "Cancer Center, Boston, MA",
+                    "location": "Boston, MA",
+                    "city": "Boston",
+                    "country": "United States",
+                    "order": 1,
+                    "role": "Author",
+                },
                 {"name": "Second Author", "affiliation": "Other Center", "order": 2},
             ],
             "asco_url": "https://asco.example/abstract/ASCO-P1",
@@ -34,6 +42,9 @@ class MeetingRecordsTest(unittest.TestCase):
         self.assertEqual(record.title, "Phase 1 study of DrugA.")
         self.assertEqual(record.first_author.name, "First Author")
         self.assertEqual(record.first_author_affiliation, "Cancer Center, Boston, MA")
+        self.assertEqual(record.first_author_location, "Boston, MA")
+        self.assertEqual(record.first_author.city, "Boston")
+        self.assertEqual(record.first_author.country, "United States")
         self.assertEqual(record.url, "https://asco.example/abstract/ASCO-P1")
         self.assertEqual(record.doi, "10.1200/test")
         self.assertEqual(record.journal_citation, "J Clin Oncol test")
@@ -48,7 +59,15 @@ class MeetingRecordsTest(unittest.TestCase):
             "record_id": "ESMO-24-7",
             "abstract_number": "LBA7",
             "title": "First results for XYZ-001 in melanoma.",
-            "authors": [{"name": "Maria Garcia", "affiliation": "Hospital Clinic, Barcelona, Spain"}],
+            "authors": [
+                {
+                    "name": "Maria Garcia",
+                    "affiliation": "Hospital Clinic, Barcelona, Spain",
+                    "location": "Barcelona, Spain",
+                    "city": "Barcelona",
+                    "country": "Spain",
+                }
+            ],
             "url": "https://example.org/esmo/LBA7",
             "doi": "10.5555/esmo",
             "journal_citation": "Ann Oncol test",
@@ -66,10 +85,23 @@ class MeetingRecordsTest(unittest.TestCase):
         self.assertEqual(record.title, "First results for XYZ-001 in melanoma.")
         self.assertEqual(record.first_author.name, "Maria Garcia")
         self.assertEqual(record.first_author_affiliation, "Hospital Clinic, Barcelona, Spain")
+        self.assertEqual(record.first_author_location, "Barcelona, Spain")
+        self.assertEqual(record.first_author.city, "Barcelona")
+        self.assertEqual(record.first_author.country, "Spain")
         self.assertEqual(record.url, "https://example.org/esmo/LBA7")
         self.assertEqual(record.meeting_name, "ESMO Congress")
         self.assertEqual(record.meeting_year, "2024")
         self.assertEqual(record.source_metadata, {"export_id": "row-7"})
+
+    def test_geographic_location_split_finds_country_before_region_suffix(self):
+        self.assertEqual(
+            meeting_records.split_geographic_location("Nagoya, Japan, Aichi"),
+            ("Nagoya", "Japan"),
+        )
+        self.assertEqual(
+            meeting_records.split_geographic_location("South San Francisco, United States of America, CA"),
+            ("South San Francisco", "United States"),
+        )
 
     def test_missing_authors_affiliations_and_url_are_empty_strings(self):
         raw = {
@@ -90,6 +122,7 @@ class MeetingRecordsTest(unittest.TestCase):
         no_author_record = meeting_records.from_json_record({**raw, "record_id": "AACR-2", "authors": []})
         self.assertEqual(no_author_record.first_author.name, "")
         self.assertEqual(no_author_record.first_author.affiliation, "")
+        self.assertEqual(no_author_record.first_author.location, "")
 
     def test_nonnumeric_abstract_numbers_are_preserved(self):
         raw = {

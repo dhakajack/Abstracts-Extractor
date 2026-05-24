@@ -1,0 +1,319 @@
+{
+  "titles": [
+    {
+      "record_id": "ESMO2025-5135",
+      "target_cancer": "metastatic solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-3047",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "pembrolizumab",
+          "normalized_name": "pembrolizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-5053",
+      "target_cancer": "primary uveal melanoma (UM)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "darovasertib",
+          "normalized_name": "darovasertib",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3553",
+      "target_cancer": "advanced pheochromocytoma and paraganglioma",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Belzutifan",
+          "normalized_name": "Belzutifan",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3245",
+      "target_cancer": "grade 1 or grade 2 GEP-NETs",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "177Lu-edotreotide",
+          "normalized_name": "177Lu-edotreotide",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug/product appears explicitly in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "everolimus",
+          "normalized_name": "everolimus",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4511",
+      "target_cancer": "early-onset colorectal cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-4199",
+      "target_cancer": "unresectable esophageal squamous cell carcinoma (ESCC) that has not progressed following definitive concurrent chemoradiotherapy (dCRT)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "atezolizumab (atezo)",
+          "normalized_name": "atezolizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "tiragolumab (tira)",
+          "normalized_name": "tiragolumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-1684",
+      "target_cancer": "Cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-1910",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-635",
+      "target_cancer": "extensive stage small cell lung cancer (ES-SCLC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Tarlatamab",
+          "normalized_name": "Tarlatamab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-6869",
+      "target_cancer": "early triple-negative breast cancer (TNBC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Durvalumab",
+          "normalized_name": "Durvalumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-6488",
+      "target_cancer": "postmenopausal ER+/human epidermal growth factor receptor 2 (HER2)- localized breast cancer (BC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "vepdegestrant",
+          "normalized_name": "vepdegestrant",
+          "synonyms": [],
+          "drug_type": "PROteolysis TArgeting chimera (PROTAC) estrogen receptor (ER) degrader",
+          "confidence": "high",
+          "reason": "Title explicitly describes vepdegestrant as a PROTAC ER degrader",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "anastrozole",
+          "normalized_name": "anastrozole",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4135",
+      "target_cancer": "estrogen receptor-positive (ER+)/human epidermal growth factor receptor 2-negative (HER2-) and Ki67≥10% early breast cancer (EBC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "giredestrant",
+          "normalized_name": "giredestrant",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "tamoxifen (tam)",
+          "normalized_name": "tamoxifen",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3533",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-4052",
+      "target_cancer": "radioactive iodine (RAI)-refractory BRAF V600-mutant differentiated thyroid cancer (DTC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "dabrafenib",
+          "normalized_name": "dabrafenib",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "trametinib (D+T)",
+          "normalized_name": "trametinib",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title (combination D+T)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-7341",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6885",
+      "target_cancer": "HR+/HER2+ metastatic breast cancer (MBC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "palbociclib",
+          "normalized_name": "palbociclib",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4214",
+      "target_cancer": "HR+/HER2– advanced breast cancer (ABC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "camizestrant (CAMI)",
+          "normalized_name": "camizestrant",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named drug appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-2578",
+      "target_cancer": "skull base chordoma and chondrosarcoma",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-4087",
+      "target_cancer": "recurrent grade IV glioblastoma (GBM)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "chlorogenic acid for injection",
+          "normalized_name": "chlorogenic acid",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Named investigational product appears explicitly in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    }
+  ]
+}

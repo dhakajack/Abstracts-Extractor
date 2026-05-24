@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-import asco_title_report as report
+import title_drug_report as report
 
 
 class TitleReportTest(unittest.TestCase):
@@ -69,13 +69,13 @@ class TitleReportTest(unittest.TestCase):
                 "abstract_number": "e23012",
                 "title_text": "Oral darolutamide therapy.",
                 "authors": [{"name": "First A"}, {"name": "Second B"}, {"name": "Third C"}],
-                "presentation_id": "1",
+                "record_id": "1",
             },
             {
                 "abstract_number": "2527",
                 "title_text": "QLF31907 in melanoma.",
                 "authors": [{"name": "Only Author"}],
-                "presentation_id": "2",
+                "record_id": "2",
             },
         ]
         args = argparse.Namespace(first_author=None, author=None, drug=None)
@@ -111,8 +111,8 @@ class TitleReportTest(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "First-in-human study of XYZ-001 in melanoma.")
         self.assertEqual(rows[0]["first_author"], "Maria Garcia")
         self.assertEqual(rows[0]["drugs"], "XYZ-001")
-        self.assertEqual(rows[0]["presentation_id"], "ESMO-1")
-        self.assertEqual(rows[0]["asco_url"], "https://example.org/esmo/LBA7")
+        self.assertEqual(rows[0]["record_id"], "ESMO-1")
+        self.assertEqual(rows[0]["source_url"], "https://example.org/esmo/LBA7")
         self.assertEqual(rows[0]["journal_citation"], "Ann Oncol test")
 
     def test_filters_apply_to_first_author_any_author_and_drug(self):

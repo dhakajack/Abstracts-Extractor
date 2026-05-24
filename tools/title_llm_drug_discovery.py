@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use an OpenAI LLM to discover ASCO title drug mentions missed by ChEMBL."""
+"""Use an OpenAI LLM to discover meeting title drug mentions missed by ChEMBL."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-import asco_title_report as title_report
+import title_drug_report as title_report
 import meeting_records
 
 
-PROMPT_VERSION = "asco-title-drug-discovery-v6-title-annotations"
+PROMPT_VERSION = "meeting-title-drug-discovery-v1-title-annotations"
 DEFAULT_MODEL = "gpt-5-mini"
 
 
@@ -48,20 +48,20 @@ REPORT_COLUMNS = [
     "llm_drug_synonyms",
     "llm_drug_types",
     "all_llm_drug_mentions",
-    "presentation_id",
-    "asco_url",
+    "record_id",
+    "source_url",
     "journal_citation",
 ]
 
 
 @dataclass(frozen=True)
 class TitleInput:
-    presentation_id: str
+    record_id: str
     abstract_number: str
     title: str
     first_author: str
     other_authors: str
-    asco_url: str
+    source_url: str
     journal_citation: str
     chembl_drugs: tuple[str, ...]
     first_author_affiliation: str = ""
@@ -69,7 +69,7 @@ class TitleInput:
 
 @dataclass(frozen=True)
 class LlmMention:
-    presentation_id: str
+    record_id: str
     span_text: str
     normalized_name: str
     confidence: str
@@ -83,7 +83,7 @@ class LlmMention:
 
 @dataclass(frozen=True)
 class TitleAnnotation:
-    presentation_id: str
+    record_id: str
     target_cancer: str = "NA"
     author_is_commercial: bool = False
     drug_use_context: str = "ambiguous"
@@ -306,12 +306,12 @@ def build_title_inputs(
         chembl_drugs = tuple(title_report.find_drugs(title, patterns))
         titles.append(
             TitleInput(
-                presentation_id=meeting_record.record_id,
+                record_id=meeting_record.record_id,
                 abstract_number=meeting_record.abstract_number,
                 title=title,
                 first_author=authors[0] if authors else "",
                 other_authors="; ".join(authors[1:]),
-                asco_url=meeting_record.url,
+                source_url=meeting_record.url,
                 journal_citation=meeting_record.journal_citation,
                 chembl_drugs=chembl_drugs,
                 first_author_affiliation=first_affiliation,
@@ -331,7 +331,7 @@ def batch_cache_key(batch: list[TitleInput], model: str) -> str:
         "model": model,
         "titles": [
             {
-                "presentation_id": item.presentation_id,
+                "record_id": item.record_id,
                 "abstract_number": item.abstract_number,
                 "title": item.title,
                 "first_author_affiliation": item.first_author_affiliation,
@@ -371,14 +371,14 @@ def response_schema() -> dict[str, Any]:
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "presentation_id": {"type": "string"},
+            "record_id": {"type": "string"},
             "target_cancer": {"type": "string"},
             "author_is_commercial": {"type": "boolean"},
             "drug_use_context": {"type": "string", "enum": ["interventional", "other", "ambiguous"]},
             "mentions": {"type": "array", "items": mention_schema},
         },
         "required": [
-            "presentation_id",
+            "record_id",
             "target_cancer",
             "author_is_commercial",
             "drug_use_context",
@@ -433,7 +433,7 @@ def system_prompt() -> str:
 def user_prompt(batch: list[TitleInput]) -> str:
     payload = [
         {
-            "presentation_id": item.presentation_id,
+            "record_id": item.record_id,
             "abstract_number": item.abstract_number,
             "title": item.title,
             "first_author": item.first_author,
@@ -443,7 +443,7 @@ def user_prompt(batch: list[TitleInput]) -> str:
         for item in batch
     ]
     return (
-        "Extract all specific named drug mentions from these ASCO abstract titles. "
+        "Extract all specific named drug mentions from these oncology meeting abstract titles. "
         "Include known drugs even if they are already listed in chembl_drugs_already_found; "
         "the calling code will subtract those later. Use the exact title text for span_text. "
         "For each mention, set drug_type to a title-supported drug type or 'NA'. For each title, set target_cancer to "
@@ -484,7 +484,7 @@ def call_openai(batch: list[TitleInput], model: str) -> dict[str, Any]:
         text={
             "format": {
                 "type": "json_schema",
-                "name": "asco_title_drug_mentions",
+                "name": "meeting_title_drug_mentions",
                 "schema": response_schema(),
                 "strict": True,
             }
@@ -498,14 +498,14 @@ def parse_llm_response(
     batch: list[TitleInput],
     chembl_keys: set[str],
 ) -> list[LlmMention]:
-    expected_ids = {item.presentation_id for item in batch}
-    titles_by_id = {item.presentation_id: item.title for item in batch}
+    expected_ids = {item.record_id for item in batch}
+    titles_by_id = {item.record_id: item.title for item in batch}
     mentions: list[LlmMention] = []
     seen: set[tuple[str, str, str]] = set()
 
     for title_result in payload.get("titles") or []:
-        presentation_id = str(title_result.get("presentation_id") or "")
-        if presentation_id not in expected_ids:
+        record_id = str(title_result.get("record_id") or title_result.get("presentation_id") or "")
+        if record_id not in expected_ids:
             continue
         for raw in title_result.get("mentions") or []:
             span_text = title_report.clean_cell(raw.get("span_text"))
@@ -518,7 +518,7 @@ def parse_llm_response(
             ):
                 continue
             if is_therapeutic_agent and is_leading_colon_study_name(
-                titles_by_id.get(presentation_id, ""),
+                titles_by_id.get(record_id, ""),
                 span_text,
                 normalized_name,
             ):
@@ -529,13 +529,13 @@ def parse_llm_response(
             synonyms = clean_synonyms(raw.get("synonyms"), normalized_name)
             chembl_matched = key in chembl_keys
             match_category = "chembl_matched" if chembl_matched else "llm_only"
-            dedupe_key = (presentation_id, key, match_category)
+            dedupe_key = (record_id, key, match_category)
             if dedupe_key in seen:
                 continue
             seen.add(dedupe_key)
             mentions.append(
                 LlmMention(
-                    presentation_id=presentation_id,
+                    record_id=record_id,
                     span_text=span_text,
                     normalized_name=normalized_name,
                     confidence=str(raw.get("confidence") or "low"),
@@ -551,20 +551,20 @@ def parse_llm_response(
 
 
 def parse_title_annotations(payload: dict[str, Any], batch: list[TitleInput]) -> dict[str, TitleAnnotation]:
-    expected_ids = {item.presentation_id for item in batch}
-    titles_by_id = {item.presentation_id: item.title for item in batch}
+    expected_ids = {item.record_id for item in batch}
+    titles_by_id = {item.record_id: item.title for item in batch}
     annotations: dict[str, TitleAnnotation] = {
-        item.presentation_id: TitleAnnotation(item.presentation_id, target_cancer_from_title(item.title)) for item in batch
+        item.record_id: TitleAnnotation(item.record_id, target_cancer_from_title(item.title)) for item in batch
     }
     for title_result in payload.get("titles") or []:
-        presentation_id = str(title_result.get("presentation_id") or "")
-        if presentation_id not in expected_ids:
+        record_id = str(title_result.get("record_id") or title_result.get("presentation_id") or "")
+        if record_id not in expected_ids:
             continue
         target_cancer = clean_optional_label(title_result.get("target_cancer"))
         if target_cancer == "NA":
-            target_cancer = target_cancer_from_title(titles_by_id.get(presentation_id, ""))
-        annotations[presentation_id] = TitleAnnotation(
-            presentation_id=presentation_id,
+            target_cancer = target_cancer_from_title(titles_by_id.get(record_id, ""))
+        annotations[record_id] = TitleAnnotation(
+            record_id=record_id,
             target_cancer=target_cancer,
             author_is_commercial=bool(title_result.get("author_is_commercial")),
             drug_use_context=clean_drug_use_context(title_result.get("drug_use_context")),
@@ -645,7 +645,7 @@ def create_schema(connection: sqlite3.Connection) -> None:
 
         CREATE TABLE IF NOT EXISTS drug_mentions (
             run_id INTEGER NOT NULL,
-            presentation_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
             span_text TEXT NOT NULL,
             normalized_name TEXT NOT NULL,
             confidence TEXT NOT NULL,
@@ -655,16 +655,16 @@ def create_schema(connection: sqlite3.Connection) -> None:
             match_category TEXT NOT NULL,
             drug_type TEXT NOT NULL DEFAULT 'NA',
             synonyms_json TEXT NOT NULL DEFAULT '[]',
-            PRIMARY KEY (run_id, presentation_id, normalized_name, span_text, match_category)
+            PRIMARY KEY (run_id, record_id, normalized_name, span_text, match_category)
         );
 
         CREATE TABLE IF NOT EXISTS title_annotations (
             run_id INTEGER NOT NULL,
-            presentation_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
             target_cancer TEXT NOT NULL DEFAULT 'NA',
             author_is_commercial INTEGER NOT NULL DEFAULT 0,
             drug_use_context TEXT NOT NULL DEFAULT 'ambiguous',
-            PRIMARY KEY (run_id, presentation_id)
+            PRIMARY KEY (run_id, record_id)
         );
         """
     )
@@ -674,8 +674,32 @@ def create_schema(connection: sqlite3.Connection) -> None:
     ensure_column(connection, "title_annotations", "drug_use_context", "TEXT NOT NULL DEFAULT 'ambiguous'")
 
 
+def table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def id_column(connection: sqlite3.Connection, table: str) -> str:
+    columns = table_columns(connection, table)
+    if "record_id" in columns:
+        return "record_id"
+    if "presentation_id" in columns:
+        return "presentation_id"
+    return "record_id"
+
+
+def id_select_expr(connection: sqlite3.Connection, table: str) -> str:
+    columns = table_columns(connection, table)
+    if "record_id" in columns and "presentation_id" in columns:
+        return "coalesce(nullif(record_id, ''), presentation_id) AS record_id"
+    if "record_id" in columns:
+        return "record_id"
+    if "presentation_id" in columns:
+        return "presentation_id AS record_id"
+    return "record_id"
+
+
 def ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
-    columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    columns = table_columns(connection, table)
     if column not in columns:
         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
@@ -721,17 +745,18 @@ def write_batch_status(
 
 
 def write_mentions(connection: sqlite3.Connection, run_id: int, mentions: Iterable[LlmMention]) -> None:
+    id_col = id_column(connection, "drug_mentions")
     connection.executemany(
-        """
+        f"""
         INSERT OR REPLACE INTO drug_mentions
-            (run_id, presentation_id, span_text, normalized_name, confidence, reason,
+            (run_id, {id_col}, span_text, normalized_name, confidence, reason,
              is_therapeutic_agent, chembl_matched, match_category, drug_type, synonyms_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
                 run_id,
-                mention.presentation_id,
+                mention.record_id,
                 mention.span_text,
                 mention.normalized_name,
                 mention.confidence,
@@ -752,16 +777,17 @@ def write_title_annotations(
     run_id: int,
     annotations: Iterable[TitleAnnotation],
 ) -> None:
+    id_col = id_column(connection, "title_annotations")
     connection.executemany(
-        """
+        f"""
         INSERT OR REPLACE INTO title_annotations
-            (run_id, presentation_id, target_cancer, author_is_commercial, drug_use_context)
+            (run_id, {id_col}, target_cancer, author_is_commercial, drug_use_context)
         VALUES (?, ?, ?, ?, ?)
         """,
         [
             (
                 run_id,
-                item.presentation_id,
+                item.record_id,
                 item.target_cancer or "NA",
                 int(item.author_is_commercial),
                 clean_drug_use_context(item.drug_use_context),
@@ -773,12 +799,13 @@ def write_title_annotations(
 
 def load_title_annotations(connection: sqlite3.Connection, run_id: int) -> dict[str, TitleAnnotation]:
     try:
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(title_annotations)")}
+        columns = table_columns(connection, "title_annotations")
+        id_expr = id_select_expr(connection, "title_annotations")
         commercial_expr = "author_is_commercial" if "author_is_commercial" in columns else "0 AS author_is_commercial"
         context_expr = "drug_use_context" if "drug_use_context" in columns else "'ambiguous' AS drug_use_context"
         rows = connection.execute(
             f"""
-            SELECT presentation_id, target_cancer, {commercial_expr}, {context_expr}
+            SELECT {id_expr}, target_cancer, {commercial_expr}, {context_expr}
             FROM title_annotations
             WHERE run_id = ?
             """,
@@ -823,20 +850,20 @@ def build_rows(
     annotations: dict[str, TitleAnnotation] | None = None,
 ) -> list[dict[str, Any]]:
     annotations = annotations or {}
-    by_presentation: dict[str, list[LlmMention]] = {}
+    by_record: dict[str, list[LlmMention]] = {}
     for mention in mentions:
         if not mention.is_therapeutic_agent:
             continue
-        by_presentation.setdefault(mention.presentation_id, []).append(mention)
+        by_record.setdefault(mention.record_id, []).append(mention)
 
     rows: list[dict[str, Any]] = []
     for title in titles:
-        title_mentions = by_presentation.get(title.presentation_id, [])
+        title_mentions = by_record.get(title.record_id, [])
         llm_only = unique_display_names(item.normalized_name for item in title_mentions if not item.chembl_matched)
         all_llm = unique_display_names(item.normalized_name for item in title_mentions)
         synonym_display = format_synonyms(title_mentions)
         drug_type_display = format_drug_types(title_mentions)
-        annotation = annotations.get(title.presentation_id, TitleAnnotation(title.presentation_id))
+        annotation = annotations.get(title.record_id, TitleAnnotation(title.record_id))
         rows.append(
             {
                 "abstract_number": title.abstract_number,
@@ -851,8 +878,8 @@ def build_rows(
                 "llm_drug_synonyms": synonym_display,
                 "llm_drug_types": drug_type_display,
                 "all_llm_drug_mentions": "; ".join(all_llm),
-                "presentation_id": title.presentation_id,
-                "asco_url": title.asco_url,
+                "record_id": title.record_id,
+                "source_url": title.source_url,
                 "journal_citation": title.journal_citation,
             }
         )
@@ -911,7 +938,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
 
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = "ASCO title LLM drugs"
+    sheet.title = "Meeting title LLM drugs"
     sheet.append(REPORT_COLUMNS)
     for cell in sheet[1]:
         cell.font = Font(bold=True)
@@ -1004,9 +1031,9 @@ def run(args: argparse.Namespace) -> tuple[int, int]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True, help="ASCO JSONL input file")
+    parser.add_argument("--input", type=Path, required=True, help="Meeting JSONL input file")
     parser.add_argument("--drug-db", type=Path, required=True, help="SQLite ChEMBL drug vocabulary")
-    parser.add_argument("--analysis-db", type=Path, default=Path("data/asco_title_llm.sqlite"), help="SQLite analysis output path")
+    parser.add_argument("--analysis-db", type=Path, default=Path("data/title_llm.sqlite"), help="SQLite analysis output path")
     parser.add_argument("--out", type=Path, help="Optional enriched .xlsx output path")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"OpenAI model name (default: {DEFAULT_MODEL})")
     parser.add_argument("--batch-size", type=int, default=20, help="Number of titles per OpenAI request")

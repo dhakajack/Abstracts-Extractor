@@ -7,8 +7,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-import asco_early_author_report as early
-import asco_title_report as title_report
+import early_author_report as early
+import title_drug_report as title_report
 
 
 class EarlyAuthorReportTest(unittest.TestCase):
@@ -17,7 +17,9 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "last_name",
             "first_author_last_first",
             "first_author_country",
+            "first_author_city",
             "first_author_affiliation",
+            "first_author_location",
             "author_is_commercial",
             "drug_name",
             "drug_type",
@@ -39,14 +41,14 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "llm_synonyms",
             "llm_confidence",
             "llm_reason",
-            "presentation_id",
-            "asco_url",
+            "record_id",
+            "source_url",
             "journal_citation",
             "all_chembl_drugs",
             "all_llm_only_drugs",
         }
 
-        self.assertEqual(early.REPORT_COLUMNS[:11], expected_outreach_columns)
+        self.assertEqual(early.REPORT_COLUMNS[:13], expected_outreach_columns)
         self.assertEqual(set(early.REPORT_COLUMNS), expected_all_columns)
         self.assertEqual(len(early.REPORT_COLUMNS), len(expected_all_columns))
 
@@ -57,7 +59,9 @@ class EarlyAuthorReportTest(unittest.TestCase):
                 "last_name": "Author",
                 "first_author_last_first": "Author, First",
                 "first_author_country": "United States",
+                "first_author_city": "Boston",
                 "first_author_affiliation": "Cancer Center",
+                "first_author_location": "Boston, MA",
                 "author_is_commercial": False,
                 "drug_name": "DrugA",
                 "drug_type": "an investigational agent",
@@ -78,15 +82,15 @@ class EarlyAuthorReportTest(unittest.TestCase):
 
         headers = [cell.value for cell in sheet[1]]
         self.assertEqual(headers, early.REPORT_COLUMNS)
-        for column_letter in "ABCDEFGHIJK":
+        for column_letter in "ABCDEFGHIJKLM":
             self.assertFalse(sheet.column_dimensions[column_letter].hidden)
             self.assertEqual(sheet.column_dimensions[column_letter].outlineLevel, 0)
-        diagnostic_group = sheet.column_dimensions["L"]
-        self.assertEqual(diagnostic_group.min, 12)
+        diagnostic_group = sheet.column_dimensions["N"]
+        self.assertEqual(diagnostic_group.min, 14)
         self.assertEqual(diagnostic_group.max, len(early.REPORT_COLUMNS))
         self.assertTrue(diagnostic_group.hidden)
         self.assertEqual(diagnostic_group.outlineLevel, 1)
-        self.assertTrue(sheet.column_dimensions["AB"].collapsed)
+        self.assertTrue(sheet.column_dimensions["AD"].collapsed)
 
     def test_phase_tiers(self):
         cases = {
@@ -159,6 +163,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             ("Nizam's Institute, Hyderabad, Telangana, India", ("India", "IND", "explicit_country_suffix")),
             ("Royal Marsden Hospital, London, United Kingdom", ("United Kingdom", "GBR", "explicit_country_suffix")),
             ("Seoul National University Hospital, Seoul, South Korea", ("South Korea", "KOR", "manual_alias")),
+            ("Erzurum, Turkiye", ("Türkiye", "TUR", "manual_alias")),
             ("Allegheny Health Network, Pittsburgh, PA", ("United States", "USA", "us_subdivision_suffix")),
             ("Cancer Center, San Juan, PR", ("United States", "USA", "us_subdivision_suffix")),
             ("Princess Margaret Cancer Centre, Toronto, ON, Canada", ("Canada", "CAN", "explicit_country_suffix")),
@@ -170,6 +175,23 @@ class EarlyAuthorReportTest(unittest.TestCase):
 
         for affiliation, expected in cases:
             self.assertEqual(early.infer_country(affiliation), expected)
+
+    def test_author_country_inference_prefers_structured_location(self):
+        author = {"affiliation": "", "location": "Erzurum, Turkiye", "country": "Turkiye"}
+
+        self.assertEqual(early.infer_author_country(author), ("Türkiye", "TUR", "author_country_manual_alias"))
+
+    def test_author_country_inference_uses_asco_derived_location_and_preserves_affiliation(self):
+        author = {
+            "affiliation": "Memorial Sloan Kettering Cancer Center, New York, NY",
+            "location": "New York, NY",
+            "country": "United States",
+        }
+
+        self.assertEqual(
+            early.infer_author_country(author),
+            ("United States", "USA", "author_country_explicit_country_suffix"),
+        )
 
     def test_latest_run_id_and_llm_only_loading(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -188,7 +210,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                     );
                     CREATE TABLE drug_mentions (
                         run_id INTEGER,
-                        presentation_id TEXT,
+                        record_id TEXT,
                         span_text TEXT,
                         normalized_name TEXT,
                         confidence TEXT,
@@ -235,7 +257,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                     );
                     CREATE TABLE drug_mentions (
                         run_id INTEGER,
-                        presentation_id TEXT,
+                        record_id TEXT,
                         span_text TEXT,
                         normalized_name TEXT,
                         confidence TEXT,
@@ -248,7 +270,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                     );
                     CREATE TABLE title_annotations (
                         run_id INTEGER,
-                        presentation_id TEXT,
+                        record_id TEXT,
                         target_cancer TEXT,
                         author_is_commercial INTEGER,
                         drug_use_context TEXT
@@ -273,14 +295,63 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(title_annotations["p1"].drug_use_context, "interventional")
         self.assertEqual(mentions["p1"][0].drug_type, "VEGFR inhibitor")
 
+    def test_llm_context_loaders_read_legacy_presentation_id_databases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "llm.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE llm_runs (
+                        run_id INTEGER PRIMARY KEY,
+                        created_at TEXT,
+                        model TEXT,
+                        prompt_version TEXT,
+                        input_path TEXT,
+                        drug_db_path TEXT,
+                        batch_size INTEGER
+                    );
+                    CREATE TABLE drug_mentions (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        span_text TEXT,
+                        normalized_name TEXT,
+                        confidence TEXT,
+                        reason TEXT,
+                        is_therapeutic_agent INTEGER,
+                        chembl_matched INTEGER,
+                        match_category TEXT,
+                        synonyms_json TEXT,
+                        drug_type TEXT
+                    );
+                    CREATE TABLE title_annotations (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        target_cancer TEXT,
+                        author_is_commercial INTEGER,
+                        drug_use_context TEXT
+                    );
+                    INSERT INTO llm_runs VALUES (2, '', '', '', '', '', 20);
+                    INSERT INTO drug_mentions VALUES (2, 'p-old', 'XYZ-001', 'XYZ-001', 'high', '', 1, 0, 'llm_only', '[]', 'VEGFR inhibitor');
+                    INSERT INTO title_annotations VALUES (2, 'p-old', 'NSCLC', 1, 'interventional');
+                    """
+                )
+
+            drug_types = early.load_llm_drug_types(db_path, 2)
+            title_annotations = early.load_title_annotation_contexts(db_path, 2)
+            mentions = early.load_llm_only_mentions(db_path, 2)
+
+        self.assertEqual(drug_types["p-old"]["xyz001"], "VEGFR inhibitor")
+        self.assertEqual(title_annotations["p-old"].target_cancer, "NSCLC")
+        self.assertEqual(mentions["p-old"][0].record_id, "p-old")
+
     def test_build_rows_includes_qualifying_chembl_and_llm_only_drugs(self):
         records = [
             {
-                "presentation_id": "p1",
+                "record_id": "p1",
                 "abstract_number": "1072",
                 "title_text": "Phase 1 study of DrugA, DrugB, DrugC, DrugD, and XYZ-001.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
-                "asco_url": "https://example.test/p1",
+                "source_url": "https://example.test/p1",
                 "journal_citation": "J Clin Oncol test",
             }
         ]
@@ -339,7 +410,15 @@ class EarlyAuthorReportTest(unittest.TestCase):
                 "record_id": "ESMO-1",
                 "abstract_number": "LBA7",
                 "title": "Phase 1 study of DrugA and XYZ-001 in melanoma.",
-                "authors": [{"name": "Maria Garcia", "affiliation": "Hospital Clinic, Barcelona, Spain"}],
+                "authors": [
+                    {
+                        "name": "Maria Garcia",
+                        "affiliation": "",
+                        "location": "Barcelona, Spain",
+                        "city": "Barcelona",
+                        "country": "Spain",
+                    }
+                ],
                 "url": "https://example.org/esmo/LBA7",
                 "journal_citation": "Ann Oncol test",
             }
@@ -351,15 +430,49 @@ class EarlyAuthorReportTest(unittest.TestCase):
         rows = early.build_rows(records, drug_entries, metadata, llm_mentions)
 
         self.assertEqual([row["drug_name"] for row in rows], ["DrugA", "XYZ-001"])
-        self.assertEqual(rows[0]["presentation_id"], "ESMO-1")
-        self.assertEqual(rows[0]["asco_url"], "https://example.org/esmo/LBA7")
+        self.assertEqual(rows[0]["record_id"], "ESMO-1")
+        self.assertEqual(rows[0]["source_url"], "https://example.org/esmo/LBA7")
         self.assertEqual(rows[0]["journal_citation"], "Ann Oncol test")
         self.assertEqual(rows[0]["abstract_number"], "LBA7")
         self.assertEqual(rows[0]["title"], "Phase 1 study of DrugA and XYZ-001 in melanoma.")
         self.assertEqual(rows[0]["first_author"], "Maria Garcia")
-        self.assertEqual(rows[0]["first_author_affiliation"], "Hospital Clinic, Barcelona, Spain")
+        self.assertEqual(rows[0]["first_author_city"], "Barcelona")
+        self.assertEqual(rows[0]["first_author_affiliation"], "")
+        self.assertEqual(rows[0]["first_author_location"], "Barcelona, Spain")
         self.assertEqual(rows[0]["first_author_country"], "Spain")
         self.assertEqual(rows[0]["first_author_country_iso3"], "ESP")
+        self.assertEqual(rows[0]["first_author_country_source"], "author_country_explicit_country_suffix")
+
+    def test_build_rows_preserves_asco_affiliation_and_uses_derived_location(self):
+        records = [
+            {
+                "presentation_id": "ASCO-1",
+                "abstract_number": "1001",
+                "title_text": "Phase 1 study of DrugA.",
+                "authors": [
+                    {
+                        "name": "First Author",
+                        "affiliation": "Memorial Sloan Kettering Cancer Center, New York, NY",
+                        "location": "New York, NY",
+                        "city": "New York",
+                        "country": "United States",
+                    }
+                ],
+                "asco_url": "https://asco.example/abstract/ASCO-1",
+            }
+        ]
+        drug_entries = [title_report.DrugEntry("DrugA", ())]
+        metadata = {"druga": early.DrugMetadata("CHEMBL_A", "DrugA", "1.0")}
+
+        rows = early.build_rows(records, drug_entries, metadata, {})
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["first_author_city"], "New York")
+        self.assertEqual(rows[0]["first_author_affiliation"], "Memorial Sloan Kettering Cancer Center, New York, NY")
+        self.assertEqual(rows[0]["first_author_location"], "New York, NY")
+        self.assertEqual(rows[0]["first_author_country"], "United States")
+        self.assertEqual(rows[0]["first_author_country_iso3"], "USA")
+        self.assertEqual(rows[0]["first_author_country_source"], "author_country_explicit_country_suffix")
 
     def test_display_drug_type_adds_indefinite_article(self):
         cases = {
@@ -400,7 +513,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_excludes_late_phase_title(self):
         records = [
             {
-                "presentation_id": "p3",
+                "record_id": "p3",
                 "abstract_number": "3001",
                 "title_text": "Phase II/III study of DrugA and XYZ-001 in breast cancer.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
@@ -421,7 +534,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_propagates_llm_drug_type_and_target_cancer(self):
         records = [
             {
-                "presentation_id": "p1x",
+                "record_id": "p1x",
                 "abstract_number": "1072",
                 "title_text": "Phase 1 study of monoclonal antibody DrugA and VEGFR inhibitor XYZ-001 in NSCLC.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
@@ -468,7 +581,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_dedupes_equivalent_chembl_drug_entries(self):
         records = [
             {
-                "presentation_id": "p4",
+                "record_id": "p4",
                 "abstract_number": "4001",
                 "title_text": "Phase 1 study of DrugA and XYZ-001 in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
@@ -493,7 +606,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_keeps_unrelated_chembl_drugs_separate(self):
         records = [
             {
-                "presentation_id": "p5",
+                "record_id": "p5",
                 "abstract_number": "4002",
                 "title_text": "Phase 1 study of DrugA and DrugB in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
@@ -512,7 +625,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_dedupes_equivalent_llm_only_mentions(self):
         records = [
             {
-                "presentation_id": "p6",
+                "record_id": "p6",
                 "abstract_number": "4003",
                 "title_text": "Phase 1 study of ABC-123 and XYZ-001 in solid tumor.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],
@@ -583,7 +696,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
     def test_build_rows_suppresses_component_rows_inside_compound_drug_name(self):
         records = [
             {
-                "presentation_id": "p2",
+                "record_id": "p2",
                 "abstract_number": "1053",
                 "title_text": "Study of trastuzumab deruxtecan in breast cancer.",
                 "authors": [{"name": "First Author", "affiliation": "Cancer Center"}],

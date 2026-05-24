@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""Collect ESMO cslide programme records into meeting_record.v1 JSONL.
+
+The collector uses the public cslide list pages, caches fetched HTML, follows
+pagination, and writes metadata/authors without storing full abstract bodies.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import html
+import json
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import urllib.robotparser
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+import meeting_records
+
+
+DEFAULT_BASE_URL = "https://cslide.ctimeetingtech.com"
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0 Safari/537.36 "
+    "MeetingRecordCollector/0.1"
+)
+DEFAULT_DELAY = 1.0
+DEFAULT_JITTER = 0.5
+DEFAULT_CATEGORY_PATHS = {
+    "presentations": "/{meeting_slug}/attendee/confcal/presentation/list?q=%2A",
+    "posters": "/{meeting_slug}/attendee/confcal_2/presentation?q=%2A",
+}
+
+
+def log(args: argparse.Namespace, message: str, *, warning: bool = False) -> None:
+    if warning or not getattr(args, "quiet", False):
+        print(message, file=sys.stderr)
+
+
+def clean_text(value: Any | None) -> str:
+    text = html.unescape(str(value or ""))
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def normalize_key(value: str) -> str:
+    value = html.unescape(value or "").casefold()
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def stable_cache_name(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", f"{parsed.netloc}{parsed.path}_{parsed.query}").strip("_")
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+    return f"{slug[:120]}_{digest}.html"
+
+
+def urljoin(base_url: str, url: str) -> str:
+    return urllib.parse.urljoin(base_url.rstrip("/") + "/", url)
+
+
+def meeting_slug(args: argparse.Namespace) -> str:
+    return clean_text(getattr(args, "meeting_slug", "") or f"esmo{args.year}").strip("/")
+
+
+def meeting_name(args: argparse.Namespace) -> str:
+    return clean_text(getattr(args, "meeting_name", "") or "ESMO Congress")
+
+
+def record_prefix(args: argparse.Namespace) -> str:
+    return clean_text(getattr(args, "record_prefix", "") or f"ESMO{args.year}")
+
+
+def category_path(args: argparse.Namespace, category: str) -> str:
+    override_attr = f"{category}_path"
+    template = clean_text(getattr(args, override_attr, "") or DEFAULT_CATEGORY_PATHS[category])
+    return template.format(year=args.year, meeting_slug=meeting_slug(args))
+
+
+@dataclass
+class Person:
+    name: str
+    affiliation: str = ""
+    location: str = ""
+    city: str = ""
+    country: str = ""
+
+
+@dataclass
+class ParsedCard:
+    card_id: str
+    title: str = ""
+    properties: dict[str, str] = field(default_factory=dict)
+    property_links: dict[str, str] = field(default_factory=dict)
+    authors: list[Person] = field(default_factory=list)
+    speakers: list[Person] = field(default_factory=list)
+    labels: list[dict[str, str]] = field(default_factory=list)
+    abstract_section_headings: list[str] = field(default_factory=list)
+
+    @property
+    def has_abstract(self) -> bool:
+        return bool(self.abstract_section_headings)
+
+
+class CardListParser(HTMLParser):
+    """Parse cslide list HTML into presentation cards and pagination links."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.cards: list[ParsedCard] = []
+        self.next_page: str = ""
+        self.found_count: str = ""
+        self._card: ParsedCard | None = None
+        self._card_div_depth = 0
+        self._capture: str | None = None
+        self._capture_parts: list[str] = []
+        self._current_property: str = ""
+        self._property_parts: list[str] = []
+        self._property_div_depth = 0
+        self._property_href = ""
+        self._person_parts: list[str] = []
+        self._in_person = False
+        self._persons_ul_depth = 0
+        self._found_count_parts: list[str] = []
+        self._in_page_top = False
+        self._page_top_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = {key.lower(): value or "" for key, value in attrs}
+        classes = set(attr.get("class", "").split())
+
+        if tag == "a" and "next-page-anchor" in classes:
+            self.next_page = html.unescape(attr.get("href", ""))
+
+        if tag == "div" and "page-top" in classes and self._card is None:
+            self._in_page_top = True
+            self._page_top_depth = 1
+        elif self._in_page_top and tag == "div":
+            self._page_top_depth += 1
+
+        if self._in_page_top and tag == "h3":
+            self._capture = "found_count"
+            self._found_count_parts = []
+
+        if tag == "div" and "card" in classes and "presentation" in classes:
+            self._card = ParsedCard(card_id=clean_text(attr.get("data-id")))
+            self._card_div_depth = 1
+            return
+
+        if self._card is None:
+            return
+
+        if tag == "div":
+            self._card_div_depth += 1
+            if self._property_div_depth:
+                self._property_div_depth += 1
+            elif "property" in classes:
+                self._property_div_depth = 1
+                self._property_parts = []
+                self._property_href = ""
+
+        if tag == "h4" and "card-title" in classes:
+            self._capture = "title"
+            self._capture_parts = []
+        elif tag == "span" and "label" in classes:
+            self._capture = "label"
+            self._capture_parts = []
+            self._pending_label = {
+                "title": clean_text(attr.get("title")),
+                "data_search": clean_text(attr.get("data-search")),
+            }
+        elif tag == "div" and "info" in classes:
+            self._capture = "property_info"
+            self._capture_parts = []
+        elif tag == "ul" and "persons" in classes:
+            self._persons_ul_depth = 1
+        elif self._persons_ul_depth and tag == "ul":
+            self._persons_ul_depth += 1
+        elif tag == "li" and self._persons_ul_depth and self._current_property in {"Authors", "Speakers"}:
+            self._in_person = True
+            self._person_parts = []
+        elif tag == "h4" and "section-title" in classes:
+            self._capture = "abstract_heading"
+            self._capture_parts = []
+
+        if self._property_div_depth:
+            if tag == "a" and not self._property_href:
+                self._property_href = clean_text(attr.get("href"))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._capture in {"title", "label", "property_info", "abstract_heading", "found_count"} and (
+            (self._capture == "title" and tag == "h4")
+            or (self._capture == "label" and tag == "span")
+            or (self._capture == "property_info" and tag == "div")
+            or (self._capture == "abstract_heading" and tag == "h4")
+            or (self._capture == "found_count" and tag == "h3")
+        ):
+            text = clean_text("".join(self._capture_parts))
+            if self._capture == "title" and self._card:
+                self._card.title = text
+            elif self._capture == "label" and self._card:
+                label = getattr(self, "_pending_label", {})
+                self._card.labels.append({**label, "text": text})
+            elif self._capture == "property_info":
+                self._current_property = text
+            elif self._capture == "abstract_heading" and self._card and text:
+                self._card.abstract_section_headings.append(text)
+            elif self._capture == "found_count":
+                self.found_count = text
+            self._capture = None
+            self._capture_parts = []
+
+        if self._in_person and tag == "li" and self._card:
+            person = parse_person_text(clean_text("".join(self._person_parts)))
+            if person.name:
+                if self._current_property == "Authors":
+                    self._card.authors.append(person)
+                elif self._current_property == "Speakers":
+                    self._card.speakers.append(person)
+            self._in_person = False
+            self._person_parts = []
+
+        if self._persons_ul_depth and tag == "ul":
+            self._persons_ul_depth -= 1
+
+        if self._card and self._property_div_depth and tag == "div":
+            self._property_div_depth -= 1
+            if self._property_div_depth == 0 and self._current_property:
+                value = clean_text("".join(self._property_parts))
+                if value and self._current_property not in {"Authors", "Speakers"}:
+                    self._card.properties[self._current_property] = value
+                if self._property_href:
+                    self._card.property_links[self._current_property] = self._property_href
+                self._property_parts = []
+                self._property_href = ""
+
+        if self._card and tag == "div":
+            self._card_div_depth -= 1
+            if self._card_div_depth == 0:
+                self.cards.append(self._card)
+                self._card = None
+                self._current_property = ""
+
+        if self._in_page_top and tag == "div":
+            self._page_top_depth -= 1
+            if self._page_top_depth <= 0:
+                self._in_page_top = False
+
+    def handle_data(self, data: str) -> None:
+        if self._capture:
+            self._capture_parts.append(data)
+        if self._property_div_depth:
+            self._property_parts.append(data)
+        if self._in_person:
+            self._person_parts.append(data)
+
+
+def parse_person_text(text: str) -> Person:
+    match = re.match(r"^(.*?)\s*\((.*)\)\s*$", text)
+    if match:
+        location = clean_text(match.group(2))
+        city, country = meeting_records.split_geographic_location(location)
+        return Person(
+            name=clean_text(match.group(1)),
+            affiliation="",
+            location=location,
+            city=city,
+            country=country,
+        )
+    return Person(name=clean_text(text))
+
+
+def parse_cards(html_text: str) -> tuple[list[ParsedCard], str, str]:
+    parser = CardListParser()
+    parser.feed(html_text)
+    return parser.cards, parser.next_page, parser.found_count
+
+
+def parse_source_html(
+    path: Path,
+    category: str,
+    year: str,
+    base_url: str,
+    *,
+    record_prefix_value: str = "",
+    meeting_name_value: str = "ESMO Congress",
+) -> tuple[list[dict[str, Any]], str]:
+    html_text = path.read_text(encoding="utf-8")
+    source_url = f"{base_url.rstrip('/')}/local/{path.name}"
+    cards, next_page, _found_count = parse_cards(html_text)
+    return [
+        card_to_record(
+            card,
+            category,
+            year,
+            source_url,
+            base_url,
+            record_prefix_value=record_prefix_value,
+            meeting_name_value=meeting_name_value,
+        )
+        for card in cards
+    ], next_page
+
+
+def should_keep_record(record: dict[str, Any], args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "include_unnumbered", False) or record.get("abstract_number"))
+
+
+def card_to_record(
+    card: ParsedCard,
+    category: str,
+    year: str,
+    page_url: str,
+    base_url: str,
+    *,
+    record_prefix_value: str = "",
+    meeting_name_value: str = "ESMO Congress",
+) -> dict[str, Any]:
+    prefix = clean_text(record_prefix_value or f"ESMO{year}")
+    title = clean_title(card.title, card.properties.get("Presentation Number", ""))
+    abstract_number = clean_text(card.properties.get("Presentation Number") or leading_presentation_number(card.title))
+    session_name = clean_text(card.properties.get("Session Name"))
+    session_url = urljoin(base_url, card.property_links.get("Session Name", "")) if card.property_links.get("Session Name") else ""
+    labels_by_title: dict[str, list[str]] = {}
+    for label in card.labels:
+        labels_by_title.setdefault(label.get("title") or "Label", []).append(label.get("text", ""))
+    authors = card.authors or card.speakers
+    source_metadata = {
+        "cslide_card_id": card.card_id,
+        "category": category,
+        "source_page_url": page_url,
+        "sources_seen": [category],
+        "presentation_number": abstract_number,
+        "presentation_topic": "; ".join(labels_by_title.get("Presentation Topic", [])),
+        "session_type": "; ".join(labels_by_title.get("Session Type", [])),
+        "speakers": [person_to_author(person, 0, include_order=False) for person in card.speakers],
+        "has_abstract": card.has_abstract,
+        "abstract_section_headings": card.abstract_section_headings,
+    }
+    source_metadata = {
+        key: value
+        for key, value in source_metadata.items()
+        if value not in ("", [], {}, None) and not (key == "has_abstract" and value is False)
+    }
+    return {
+        "schema_version": meeting_records.SCHEMA_VERSION,
+        "source": "esmo",
+        "record_id": f"{prefix}-{card.card_id}",
+        "abstract_number": abstract_number,
+        "title": title,
+        "authors": [person_to_author(person, index + 1, role="Author") for index, person in enumerate(authors)],
+        "url": page_url,
+        "meeting": {"name": clean_text(meeting_name_value or "ESMO Congress"), "year": str(year)},
+        "session": {
+            key: value
+            for key, value in {
+                "name": session_name,
+                "url": session_url,
+                "room": clean_text(card.properties.get("Room")),
+                "date": clean_text(card.properties.get("Date")),
+                "time": clean_text(card.properties.get("Time")),
+                "lecture_time": clean_text(card.properties.get("Lecture Time")),
+                "type": source_metadata.get("session_type", ""),
+            }.items()
+            if value
+        },
+        "abstract": {
+            key: value
+            for key, value in {
+                "number": abstract_number,
+                "has_abstract": card.has_abstract,
+                "section_headings": card.abstract_section_headings,
+            }.items()
+            if value not in ("", [], {}, None) and not (key == "has_abstract" and value is False)
+        },
+        "source_metadata": source_metadata,
+    }
+
+
+def person_to_author(person: Person, order: int, *, role: str = "", include_order: bool = True) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "name": person.name,
+        "affiliation": person.affiliation,
+        "location": person.location,
+        "city": person.city,
+        "country": person.country,
+        "role": role,
+    }
+    if include_order:
+        values["order"] = order
+    return {key: value for key, value in values.items() if value not in ("", None)}
+
+
+def leading_presentation_number(title: str) -> str:
+    match = re.match(r"^\s*([A-Z]{0,4}\d+[A-Z]*|LBA\d+[A-Z]*|[A-Z]{1,4}\d+)\s*-\s+", clean_text(title))
+    return match.group(1) if match else ""
+
+
+def clean_title(title: str, abstract_number: str = "") -> str:
+    title = clean_text(title)
+    number = re.escape(abstract_number or leading_presentation_number(title))
+    if number:
+        title = re.sub(rf"^\s*{number}\s*-\s*", "", title)
+    return clean_text(title)
+
+
+class Fetcher:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.cache_dir = Path(args.cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.user_agent = args.user_agent
+        self.robot_parser = self._load_robots()
+        self._robots_warning_emitted = False
+
+    def _load_robots(self) -> urllib.robotparser.RobotFileParser | None:
+        robots_url = urljoin(self.args.base_url, "/robots.txt")
+        parser = urllib.robotparser.RobotFileParser()
+        parser.set_url(robots_url)
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent}),
+                timeout=20,
+            ) as response:
+                content = response.read().decode("utf-8", "replace")
+            parser.parse(content.splitlines())
+            log(self.args, f"Loaded robots.txt from {robots_url}")
+            return parser
+        except Exception as exc:
+            log(self.args, f"Warning: could not read robots.txt from {robots_url}: {exc}", warning=True)
+            return None
+
+    def fetch(self, url: str) -> str:
+        cache_path = self.cache_dir / stable_cache_name(url)
+        if cache_path.exists() and not self.args.refresh_cache:
+            log(self.args, f"Cache hit: {url}")
+            return cache_path.read_text(encoding="utf-8")
+        if self.robot_parser and not self.robot_parser.can_fetch(self.user_agent, url):
+            if not self.args.respect_robots:
+                if not self._robots_warning_emitted:
+                    log(
+                        self.args,
+                        f"Warning: robots.txt disallows {url}; proceeding because --respect-robots is not set",
+                        warning=True,
+                    )
+                    self._robots_warning_emitted = True
+            else:
+                raise RuntimeError(f"robots.txt disallows fetching {url} for user-agent {self.user_agent!r}")
+        log(self.args, f"Fetching: {url}")
+        if self.args.delay > 0 or self.args.jitter > 0:
+            time.sleep(self.args.delay + random.uniform(0.0, max(self.args.jitter, 0.0)))
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": self.user_agent,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Encoding": "identity",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                if response.status >= 400:
+                    raise RuntimeError(f"HTTP {response.status} while fetching {url}")
+                get_charset = getattr(response.headers, "get_content_charset", None)
+                charset = get_charset() if get_charset else "utf-8"
+                raw_body = response.read()
+                content_encoding = (response.headers.get("Content-Encoding", "") or "").lower()
+                if "gzip" in content_encoding or raw_body.startswith(b"\x1f\x8b"):
+                    raw_body = gzip.decompress(raw_body)
+                body = raw_body.decode(charset or "utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"HTTP {exc.code} while fetching {url}: {exc.reason}") from exc
+        cache_path.write_text(body, encoding="utf-8")
+        return body
+
+
+def collect_category(args: argparse.Namespace, fetcher: Fetcher, category: str) -> list[dict[str, Any]]:
+    page_url = urljoin(args.base_url, category_path(args, category))
+    records: list[dict[str, Any]] = []
+    skipped_unnumbered = 0
+    page = 1
+    seen_urls: set[str] = set()
+    log(args, f"Starting {meeting_name(args)} {args.year} {category}")
+    while page_url:
+        if page_url in seen_urls:
+            raise RuntimeError(f"Pagination loop detected at {page_url}")
+        seen_urls.add(page_url)
+        html_text = fetcher.fetch(page_url)
+        cards, next_page, found_count = parse_cards(html_text)
+        log(args, f"{category}: page {page}, cards={len(cards)}{f', {found_count}' if found_count else ''}")
+        if not cards and page == 1:
+            raise RuntimeError(f"No presentation cards found for {category} at {page_url}")
+        for card in cards:
+            record = card_to_record(
+                card,
+                category,
+                str(args.year),
+                page_url,
+                args.base_url,
+                record_prefix_value=record_prefix(args),
+                meeting_name_value=meeting_name(args),
+            )
+            if not should_keep_record(record, args):
+                skipped_unnumbered += 1
+                continue
+            records.append(record)
+            if args.limit and len(records) >= args.limit:
+                log(args, f"{category}: reached limit {args.limit}")
+                if skipped_unnumbered:
+                    log(args, f"{category}: skipped {skipped_unnumbered} unnumbered records")
+                return records
+        page_url = urljoin(args.base_url, next_page) if next_page else ""
+        page += 1
+    log(args, f"Finished {category}: {len(records)} raw records")
+    if skipped_unnumbered:
+        log(args, f"{category}: skipped {skipped_unnumbered} unnumbered records")
+    return records
+
+
+def dedupe_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    deduped: dict[tuple[str, str], dict[str, Any]] = {}
+    duplicate_count = 0
+    for record in records:
+        key = dedupe_key(record)
+        existing = deduped.get(key)
+        if not existing:
+            deduped[key] = record
+            continue
+        duplicate_count += 1
+        chosen, other = choose_richer(existing, record)
+        merge_sources(chosen, other)
+        deduped[key] = chosen
+    return list(deduped.values()), duplicate_count
+
+
+def dedupe_key(record: dict[str, Any]) -> tuple[str, str]:
+    number = normalize_key(record.get("abstract_number", ""))
+    if number:
+        return ("number", number)
+    authors = record.get("authors") or []
+    first_author = normalize_key(authors[0].get("name", "")) if authors else ""
+    year = normalize_key((record.get("meeting") or {}).get("year", ""))
+    return ("fallback", "|".join([normalize_key(record.get("title", "")), first_author, year]))
+
+
+def choose_richer(left: dict[str, Any], right: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def score(record: dict[str, Any]) -> tuple[int, int, int]:
+        metadata = record.get("source_metadata") or {}
+        return (
+            1 if record.get("abstract_number") else 0,
+            1 if metadata.get("has_abstract") else 0,
+            len(record.get("authors") or []),
+        )
+
+    return (right, left) if score(right) > score(left) else (left, right)
+
+
+def merge_sources(target: dict[str, Any], other: dict[str, Any]) -> None:
+    target_meta = target.setdefault("source_metadata", {})
+    other_meta = other.get("source_metadata") or {}
+    sources = list(target_meta.get("sources_seen") or [])
+    for source in other_meta.get("sources_seen") or []:
+        if source not in sources:
+            sources.append(source)
+    target_meta["sources_seen"] = sources
+    if not target.get("abstract_number") and other.get("abstract_number"):
+        target["abstract_number"] = other["abstract_number"]
+        target.setdefault("abstract", {})["number"] = other["abstract_number"]
+
+
+def write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
+            handle.write("\n")
+
+
+def collect(args: argparse.Namespace) -> int:
+    categories = ["presentations", "posters"] if args.category == "both" else [args.category]
+    if args.source_html:
+        if len(categories) != 1:
+            raise RuntimeError("--source-html requires --category presentations or --category posters")
+        records, _next_page = parse_source_html(
+            args.source_html,
+            categories[0],
+            str(args.year),
+            args.base_url,
+            record_prefix_value=record_prefix(args),
+            meeting_name_value=meeting_name(args),
+        )
+        skipped_unnumbered = len([record for record in records if not should_keep_record(record, args)])
+        records = [record for record in records if should_keep_record(record, args)]
+        if args.limit:
+            records = records[: args.limit]
+        log(args, f"Parsed {len(records)} records from {args.source_html}")
+        if skipped_unnumbered:
+            log(args, f"Skipped {skipped_unnumbered} unnumbered records")
+    else:
+        fetcher = Fetcher(args)
+        records = []
+        for category in categories:
+            records.extend(collect_category(args, fetcher, category))
+    deduped, duplicate_count = dedupe_records(records)
+    deduped.sort(key=lambda record: (normalize_key(record.get("abstract_number", "")), normalize_key(record.get("title", ""))))
+    write_jsonl(deduped, args.out)
+    log(args, f"Raw records: {len(records)}")
+    log(args, f"Duplicates removed: {duplicate_count}")
+    log(args, f"Wrote {len(deduped)} records to {args.out}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--year", default="2025", help="ESMO Congress year")
+    parser.add_argument("--out", type=Path, required=True, help="Output meeting_record.v1 JSONL path")
+    parser.add_argument("--category", choices=["presentations", "posters", "both"], default="both")
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--meeting-slug", help="cslide meeting slug after the host, default esmo{year}")
+    parser.add_argument("--meeting-name", default="ESMO Congress", help="Meeting name written to normalized records")
+    parser.add_argument("--record-prefix", help="Record ID prefix, default ESMO{year}")
+    parser.add_argument("--presentations-path", help="Override cslide presentations path")
+    parser.add_argument("--posters-path", help="Override cslide posters/ePosters path")
+    parser.add_argument("--cache-dir", type=Path, default=Path("data/esmo_cache"))
+    parser.add_argument("--refresh-cache", action="store_true")
+    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Seconds between uncached requests")
+    parser.add_argument("--jitter", type=float, default=DEFAULT_JITTER, help="Additional random seconds between uncached requests")
+    parser.add_argument("--limit", type=int, default=0, help="Maximum records per category")
+    parser.add_argument("--include-unnumbered", action="store_true", help="Include session/programme records without abstract numbers")
+    parser.add_argument("--source-html", type=Path, help="Parse a saved HTML page instead of fetching live pages")
+    parser.add_argument("--quiet", action="store_true", help="Suppress progress messages except warnings/errors")
+    parser.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
+    parser.add_argument("--respect-robots", action="store_true", help="Treat robots.txt disallow rules as hard errors")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return collect(args)
+    except Exception as exc:
+        parser.exit(1, f"error: {exc}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

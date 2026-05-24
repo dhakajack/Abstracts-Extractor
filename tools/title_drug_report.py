@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an Excel title-analysis report from ASCO JSONL records."""
+"""Generate an Excel title-analysis report from meeting JSONL records."""
 
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ REPORT_COLUMNS = [
     "first_author",
     "other_authors",
     "drugs",
-    "presentation_id",
-    "asco_url",
+    "record_id",
+    "source_url",
     "journal_citation",
 ]
 
@@ -234,8 +234,8 @@ def make_report_row(record: dict[str, Any], patterns: list[DrugPattern]) -> dict
         "first_author": authors[0] if authors else "",
         "other_authors": "; ".join(authors[1:]),
         "drugs": "; ".join(drugs),
-        "presentation_id": meeting_record.record_id,
-        "asco_url": meeting_record.url,
+        "record_id": meeting_record.record_id,
+        "source_url": meeting_record.url,
         "journal_citation": meeting_record.journal_citation,
         "_all_authors": authors,
         "_drug_names": drugs,
@@ -282,7 +282,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
 
     workbook = Workbook()
     sheet = workbook.active
-    sheet.title = "ASCO titles"
+    sheet.title = "Meeting titles"
     sheet.append(REPORT_COLUMNS)
     for cell in sheet[1]:
         cell.font = Font(bold=True)
@@ -325,7 +325,7 @@ def build_rows(records: list[dict[str, Any]], drug_entries: list[DrugEntry], arg
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True, help="ASCO JSONL input file")
+    parser.add_argument("--input", type=Path, required=True, help="Meeting JSONL input file")
     parser.add_argument("--drug-db", type=Path, help="SQLite drug vocabulary database")
     parser.add_argument("--drugs", type=Path, help="CSV/TSV drug file with name and optional aliases columns")
     parser.add_argument("--out", type=Path, required=True, help="Output .xlsx workbook path")

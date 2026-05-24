@@ -39,7 +39,10 @@ and an ETA when a target count is known.
 
 - `data/*.jsonl`: one rich record per abstract, including full abstract HTML,
   plain text, DOI, ASCO URL, JCO DOI URL, meeting/session details, authors, and
-  publication affiliations.
+  publication affiliations. ASCO author affiliations preserve the full
+  `publicationOrganization` string and also include derived `location`, `city`,
+  and `country` fields when the trailing text has a recognizable geographic
+  suffix.
 - `data/raw/asco/*.json`: cached raw ASCO GraphQL responses.
 - `data/raw/jco/*.json`: optional cached DOI/JCO metadata attempts.
 
@@ -63,6 +66,40 @@ The optional `--include-jco` mode attempts to fetch each `ascopubs.org/doi/...`
 page after a separate `--jco-delay` delay. In testing, ASCO GraphQL exposed the
 author affiliations already, while the JCO DOI page returned HTTP 403 to a
 simple script request, so JCO fetching is disabled by default.
+
+## ESMO Congress Collection
+
+The ESMO collector reads the public cslide programme list pages for numbered
+presentations and posters/ePosters, follows pagination, caches HTML pages, and
+writes meeting-neutral JSONL. It captures titles, authors, author place strings
+as structured location fields, presentation numbers, session metadata, and
+source provenance. ESMO author affiliations are left blank because the listing
+does not expose institutions. Unnumbered session/programme items are skipped by
+default; add `--include-unnumbered` if you need those records for schedule
+analysis. The collector records whether an abstract tab exists, but
+intentionally does not store full abstract body text.
+
+```bash
+.venv/bin/python tools/esmo_collect.py \
+  --year 2025 \
+  --category both \
+  --out data/esmo_2025_congress.jsonl \
+  --cache-dir data/raw/esmo/2025 \
+  --delay 1 \
+  --jitter 0.5
+```
+
+The collector reuses cached pages by default, so interrupted runs can be resumed
+with the same command. Use `--refresh-cache` to refetch cached pages. Progress,
+cache hits, fetched pages, raw counts, duplicate counts, and output path are
+reported to stderr unless `--quiet` is set.
+
+The cslide robots file currently disallows all paths. Because ESMO does not
+provide an equivalent complete PDF/export source for poster listings, the ESMO
+collector treats that robots rule as an advisory warning by default, uses a
+browser-like user agent, and keeps uncached requests slow with delay plus
+jitter. Add `--respect-robots` if you want robots disallow rules to be hard
+errors.
 
 ## 2026 Annual Meeting Title Report
 
@@ -104,7 +141,7 @@ Collect a small sample of 2026 ASCO Annual Meeting title records:
 Generate an Excel workbook from a JSONL file and the ChEMBL SQLite vocabulary:
 
 ```bash
-.venv/bin/python tools/asco_title_report.py \
+.venv/bin/python tools/title_drug_report.py \
   --input data/asco_2026_annual_sample25.jsonl \
   --drug-db data/chembl_cancer.sqlite \
   --out data/asco_2026_annual_titles_sample25.xlsx
@@ -113,7 +150,7 @@ Generate an Excel workbook from a JSONL file and the ChEMBL SQLite vocabulary:
 For a small user-maintained drug list, use an explicit CSV/TSV vocabulary:
 
 ```bash
-.venv/bin/python tools/asco_title_report.py \
+.venv/bin/python tools/title_drug_report.py \
   --input data/asco_2026_annual_sample25.jsonl \
   --drugs resources/drugs_chembl_cancer.tsv \
   --out data/asco_2026_annual_titles_sample25.xlsx
@@ -141,7 +178,7 @@ cp .env.example .env
 Run the LLM pass on the existing ASCO JSONL and ChEMBL SQLite vocabulary:
 
 ```bash
-.venv/bin/python tools/asco_llm_drug_discovery.py \
+.venv/bin/python tools/title_llm_drug_discovery.py \
   --input data/asco_2026_annual_sample200.jsonl \
   --drug-db data/chembl_cancer.sqlite \
   --analysis-db data/asco_title_llm.sqlite \
@@ -151,7 +188,7 @@ Run the LLM pass on the existing ASCO JSONL and ChEMBL SQLite vocabulary:
   --resume
 ```
 
-The tool sends only title-level public metadata to OpenAI: presentation ID,
+The tool sends only title-level public metadata to OpenAI: source record ID,
 abstract number, title, and the ChEMBL drugs already found locally. It asks for
 specific drug names that literally appear in the title, then marks each LLM
 mention as either `chembl_matched` or `llm_only` by comparing against local
@@ -179,7 +216,7 @@ candidates:
 
 ```bash
 sqlite3 data/asco_title_llm.sqlite \
-  "select presentation_id, normalized_name, drug_type, confidence, reason
+  "select record_id, normalized_name, drug_type, confidence, reason
    from drug_mentions
    where match_category = 'llm_only'
      and is_therapeutic_agent = 1
@@ -188,7 +225,7 @@ sqlite3 data/asco_title_llm.sqlite \
 
 ### Drug Vocabulary Inputs
 
-`tools/asco_title_report.py` requires exactly one explicit vocabulary source:
+`tools/title_drug_report.py` requires exactly one explicit vocabulary source:
 `--drug-db` for SQLite, or `--drugs` for CSV/TSV. It does not silently choose
 whichever vocabulary artifact happens to exist, because a stale TSV should not
 override a newer database.
@@ -263,7 +300,7 @@ Then generate an Excel workbook with one row per first author and qualifying
 drug:
 
 ```bash
-.venv/bin/python tools/asco_early_author_report.py \
+.venv/bin/python tools/early_author_report.py \
   --input data/asco_2026_annual_all.jsonl \
   --drug-db data/chembl_cancer_all_phases.sqlite \
   --llm-db data/asco_title_llm_2026_annual.sqlite \

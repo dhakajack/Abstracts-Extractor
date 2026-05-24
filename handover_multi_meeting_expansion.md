@@ -21,8 +21,9 @@ and retryable send tracking are all in place.
 
 - `tools/asco_collect.py`: ASCO abstract/presentation collector.
 - `tools/build_drug_vocabulary.py`: ChEMBL vocabulary builder with drug and biology-target blocklists.
-- `tools/asco_llm_drug_discovery.py`: LLM-assisted title drug extraction and title-level annotations.
-- `tools/asco_early_author_report.py`: early-development first-author workbook generator.
+- `tools/title_drug_report.py`: deterministic title drug matching workbook generator.
+- `tools/title_llm_drug_discovery.py`: LLM-assisted title drug extraction and title-level annotations.
+- `tools/early_author_report.py`: early-development first-author workbook generator.
 - `tools/citeline_merge_emails.py`: Citeline export email merge using the generic matcher.
 - `tools/asco_member_lookup.py`: supervised ASCO member-directory email lookup.
 - `tools/investigator_matcher.py`: reusable investigator disambiguation core.
@@ -41,8 +42,9 @@ Typical downstream flow:
 
 ```bash
 .venv/bin/python tools/build_drug_vocabulary.py ...
-.venv/bin/python tools/asco_llm_drug_discovery.py ...
-.venv/bin/python tools/asco_early_author_report.py ...
+.venv/bin/python tools/title_drug_report.py ...
+.venv/bin/python tools/title_llm_drug_discovery.py ...
+.venv/bin/python tools/early_author_report.py ...
 .venv/bin/python tools/citeline_merge_emails.py ...
 .venv/bin/python tools/asco_member_lookup.py ...
 ```
@@ -111,14 +113,16 @@ existing `email_outlook_entry_id` can be retried.
 The largest ASCO-specific pieces are:
 
 - `asco_collect.py`: tied to ASCO/JCO GraphQL and ASCO page structure.
-- `asco_llm_drug_discovery.py`: mostly generic, but names and prompts are ASCO-oriented.
-- `asco_early_author_report.py`: ASCO JSONL schema assumptions.
 - `asco_member_lookup.py`: ASCO myConnection-specific source adapter.
-- README commands and file naming conventions.
+- ASCO-specific template content, output filenames, and ASCO collector JSONL compatibility fields.
 
 The most reusable pieces are:
 
 - `build_drug_vocabulary.py`
+- `meeting_records.py`
+- `title_drug_report.py`
+- `title_llm_drug_discovery.py`
+- `early_author_report.py`
 - `investigator_matcher.py`
 - `citeline_merge_emails.py`, with some naming cleanup possible
 - `outlook_mail_merge.py`
@@ -145,14 +149,13 @@ Recommended abstractions:
 
 2. Meeting collectors
    - `tools/asco_collect.py`
-   - future `tools/esmo_collect.py`
+   - `tools/esmo_collect.py`
    - future `tools/aacr_collect.py`
    - future `tools/ash_collect.py`
    - future `tools/ena_collect.py`
 
 3. Shared title analysis/reporting
-   - Generalize `asco_llm_drug_discovery.py` toward meeting-neutral title drug discovery.
-   - Generalize `asco_early_author_report.py` to consume a common JSONL schema.
+   - `title_drug_report.py`, `title_llm_drug_discovery.py`, and `early_author_report.py` are meeting-neutral.
    - Keep meeting-specific fields in optional metadata columns.
 
 4. Email enrichment
@@ -172,13 +175,13 @@ These suites have been passing:
 .venv/bin/python -m unittest tests/test_citeline_workflow.py
 .venv/bin/python -m unittest tests/test_asco_member_lookup.py
 .venv/bin/python -m unittest tests/test_outlook_mail_merge.py
-.venv/bin/python -m unittest tests/test_asco_early_author_report.py
+.venv/bin/python -m unittest tests/test_early_author_report.py
 ```
 
 Recent combined run:
 
 ```bash
-.venv/bin/python -m unittest tests/test_citeline_workflow.py tests/test_asco_member_lookup.py tests/test_outlook_mail_merge.py tests/test_asco_early_author_report.py
+.venv/bin/python -m unittest tests/test_citeline_workflow.py tests/test_asco_member_lookup.py tests/test_outlook_mail_merge.py tests/test_early_author_report.py
 ```
 
 ## Current Manual/Operational Lessons
@@ -203,10 +206,31 @@ ASCO-specific code should be refactored before adding the next meeting.
 
 Suggested first implementation target:
 
-1. Add a shared normalized abstract schema and adapter helpers.
-2. Refactor ASCO report generation to consume that schema without changing ASCO behavior.
-3. Add one new meeting collector as a proof of generality, probably the meeting
-   with the easiest accessible abstract source.
+1. Exercise `tools/esmo_collect.py` against the current ESMO cslide pages and
+   feed its normalized JSONL into the title and early-author reports.
+2. Add any source-specific enrichment adapter only if Citeline/outreach needs it.
+3. Use ESMO as the pattern for the next meeting collector when the source is
+   paginated HTML rather than a JSON/GraphQL API.
 
 The key design question for the next phase is whether each meeting provides
 stable structured data, export files, APIs, or only HTML pages requiring scraping.
+
+ASCO-specific note: the collector preserves the full ASCO
+`publicationOrganization` value in author/speaker `affiliation`, and adds
+derived `location`, `city`, and `country` fields when the trailing affiliation
+text has a recognizable geographic suffix. This is intentionally
+non-destructive so institution matching can still use the complete original
+organization string.
+
+ESMO-specific note: the collector targets cslide wildcard list pages for
+presentations and posters/ePosters. It captures metadata and authors, follows
+pagination, caches HTML for resumability, deduplicates across categories, and
+does not store full abstract bodies. ESMO author place strings are emitted as
+structured `location`, `city`, and `country` author fields; `affiliation` is
+left blank because the listing does not expose institutions. Unnumbered
+session/programme items are skipped by default; use `--include-unnumbered` when
+those schedule records are wanted. The cslide robots file currently disallows
+all paths, but there is no equivalent complete PDF/export source for poster
+listings, so the collector treats robots disallow rules as advisory warnings by
+default, uses a browser-like user agent, and keeps requests courteous with
+delay plus jitter. Use `--respect-robots` to restore hard robots enforcement.

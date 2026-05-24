@@ -290,11 +290,13 @@ def read_unique_queries(path: Path, max_names: int | None = None) -> tuple[list[
             continue
         country = row_value(row, columns, "firstauthorcountry")
         affiliation = row_value(row, columns, "firstauthoraffiliation")
+        location = row_value(row, columns, "firstauthorlocation")
         queries_by_key[key] = matcher.QueryInvestigator(
             name=author,
             country=country,
             affiliation=affiliation,
-            subdivision=matcher.infer_subdivision(affiliation, country),
+            location=location,
+            subdivision=matcher.infer_subdivision(location or affiliation, country),
         )
         order.append(key)
         if max_names is not None and len(order) >= max_names:
@@ -542,11 +544,13 @@ def make_columns_visible(sheet: Any, start: int, end: int, get_column_letter: Ca
 def query_from_sheet_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matcher.QueryInvestigator:
     country = cell_value(sheet, row_number, columns, "firstauthorcountry")
     affiliation = cell_value(sheet, row_number, columns, "firstauthoraffiliation")
+    location = cell_value(sheet, row_number, columns, "firstauthorlocation")
     return matcher.QueryInvestigator(
         name=cell_value(sheet, row_number, columns, "firstauthor"),
         country=country,
         affiliation=affiliation,
-        subdivision=matcher.infer_subdivision(affiliation, country),
+        location=location,
+        subdivision=matcher.infer_subdivision(location or affiliation, country),
     )
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a supervised Citeline SiteTrove investigator query from ASCO authors."""
+"""Build a supervised Citeline SiteTrove investigator query from early-author workbook rows."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import investigator_matcher as matcher
 
 
 DEFAULT_START_URL = "https://clinicalintelligence.citeline.com/investigators/results"
@@ -52,7 +54,9 @@ def read_early_report_names(path: Path) -> list[SearchName]:
     counts: Counter[str] = Counter()
     order: list[str] = []
     for row in rows:
-        value = clean_cell(row[columns["first_author"]] if columns["first_author"] < len(row) else "")
+        value = matcher.citeline_name_variant(
+            clean_cell(row[columns["first_author"]] if columns["first_author"] < len(row) else "")
+        )
         if not value:
             continue
         if value not in counts:
@@ -161,7 +165,7 @@ def add_investigator_name(page: Any, name: str, timeout_ms: int) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--early-report", type=Path, required=True, help="ASCO early-author workbook")
+    parser.add_argument("--early-report", type=Path, required=True, help="Early-author workbook")
     parser.add_argument("--profile-dir", type=Path, default=Path("data/citeline/playwright_profile"))
     parser.add_argument("--names-out", type=Path, help="Optional TSV of Citeline search names")
     parser.add_argument("--dry-run", action="store_true", help="Write/print names only; do not open Citeline")

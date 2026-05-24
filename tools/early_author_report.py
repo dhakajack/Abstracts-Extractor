@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an Excel report of first authors linked to early-development ASCO title drugs."""
+"""Generate an Excel report of first authors linked to early-development meeting title drugs."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-import asco_llm_drug_discovery as llm_report
-import asco_title_report as title_report
+import title_llm_drug_discovery as llm_report
+import title_drug_report as title_report
 import meeting_records
 import pycountry
 
@@ -25,7 +25,9 @@ OUTREACH_COLUMNS = [
     "last_name",
     "first_author_last_first",
     "first_author_country",
+    "first_author_city",
     "first_author_affiliation",
+    "first_author_location",
     "author_is_commercial",
     "drug_name",
     "drug_type",
@@ -47,8 +49,8 @@ DIAGNOSTIC_COLUMNS = [
     "llm_synonyms",
     "llm_confidence",
     "llm_reason",
-    "presentation_id",
-    "asco_url",
+    "record_id",
+    "source_url",
     "journal_citation",
     "all_chembl_drugs",
     "all_llm_only_drugs",
@@ -65,7 +67,7 @@ class DrugMetadata:
 
 @dataclass(frozen=True)
 class LlmOnlyMention:
-    presentation_id: str
+    record_id: str
     drug_name: str
     synonyms: tuple[str, ...]
     confidence: str
@@ -84,6 +86,8 @@ COUNTRY_ALIASES = {
     "hong kong": ("Hong Kong", "HKG"),
     "south korea": ("South Korea", "KOR"),
     "taiwan, china": ("Taiwan, China", "TWN"),
+    "turkiye": ("Türkiye", "TUR"),
+    "turkey": ("Türkiye", "TUR"),
     "uk": ("United Kingdom", "GBR"),
     "u.k.": ("United Kingdom", "GBR"),
     "usa": ("United States", "USA"),
@@ -172,6 +176,9 @@ def first_author(record: dict[str, Any]) -> dict[str, str]:
     return {
         "name": author.name,
         "affiliation": author.affiliation,
+        "location": author.location,
+        "city": author.city,
+        "country": author.country,
     }
 
 
@@ -206,6 +213,22 @@ def infer_country(affiliation: str | None) -> tuple[str, str, str]:
         return (country.name, country.alpha_3, "explicit_country_suffix")
 
     return ("", "", "unresolved")
+
+
+def infer_author_country(author: dict[str, str]) -> tuple[str, str, str]:
+    explicit_country = title_report.clean_cell(author.get("country"))
+    if explicit_country:
+        country, iso3, source = infer_country(explicit_country)
+        if country:
+            return (country, iso3, f"author_country_{source}")
+
+    location = title_report.clean_cell(author.get("location"))
+    if location:
+        country, iso3, source = infer_country(location)
+        if country:
+            return (country, iso3, f"author_location_{source}")
+
+    return infer_country(author.get("affiliation"))
 
 
 def lookup_country(value: str):
@@ -288,6 +311,17 @@ def table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
         return set()
 
 
+def id_select_expr(connection: sqlite3.Connection, table: str) -> str:
+    columns = table_columns(connection, table)
+    if "record_id" in columns and "presentation_id" in columns:
+        return "coalesce(nullif(record_id, ''), presentation_id) AS record_id"
+    if "record_id" in columns:
+        return "record_id"
+    if "presentation_id" in columns:
+        return "presentation_id AS record_id"
+    return "record_id"
+
+
 def load_llm_only_mentions(
     path: Path,
     run_id: int | None = None,
@@ -300,10 +334,11 @@ def load_llm_only_mentions(
         connection.row_factory = sqlite3.Row
         mention_columns = table_columns(connection, "drug_mentions")
         drug_type_expr = "drug_type" if "drug_type" in mention_columns else "'NA' AS drug_type"
+        id_expr = id_select_expr(connection, "drug_mentions")
         mentions: dict[str, list[LlmOnlyMention]] = {}
         for row in connection.execute(
             f"""
-            SELECT presentation_id, normalized_name, confidence, reason, synonyms_json, {drug_type_expr}
+            SELECT {id_expr}, normalized_name, confidence, reason, synonyms_json, {drug_type_expr}
             FROM drug_mentions
             WHERE run_id = ?
               AND is_therapeutic_agent = 1
@@ -315,9 +350,9 @@ def load_llm_only_mentions(
             name = title_report.clean_cell(row["normalized_name"])
             if not is_reportable_llm_only_drug(name, blocked_drug_keys):
                 continue
-            mentions.setdefault(str(row["presentation_id"] or ""), []).append(
+            mentions.setdefault(str(row["record_id"] or ""), []).append(
                 LlmOnlyMention(
-                    presentation_id=str(row["presentation_id"] or ""),
+                    record_id=str(row["record_id"] or ""),
                     drug_name=name,
                     synonyms=parse_synonyms_json(row["synonyms_json"]),
                     confidence=row["confidence"] or "",
@@ -333,12 +368,14 @@ def load_llm_drug_types(path: Path, run_id: int | None = None) -> dict[str, dict
         run_id = latest_run_id(path)
     with sqlite3.connect(path) as connection:
         connection.row_factory = sqlite3.Row
-        if "drug_type" not in table_columns(connection, "drug_mentions"):
+        mention_columns = table_columns(connection, "drug_mentions")
+        if "drug_type" not in mention_columns:
             return {}
+        id_expr = id_select_expr(connection, "drug_mentions")
         drug_types: dict[str, dict[str, str]] = {}
         for row in connection.execute(
-            """
-            SELECT presentation_id, normalized_name, drug_type
+            f"""
+            SELECT {id_expr}, normalized_name, drug_type
             FROM drug_mentions
             WHERE run_id = ?
               AND is_therapeutic_agent = 1
@@ -346,19 +383,19 @@ def load_llm_drug_types(path: Path, run_id: int | None = None) -> dict[str, dict
             """,
             (run_id,),
         ):
-            presentation_id = str(row["presentation_id"] or "")
+            record_id = str(row["record_id"] or "")
             key = llm_report.normalize_drug_key(row["normalized_name"])
             drug_type = llm_report.clean_optional_label(row["drug_type"])
-            if not presentation_id or not key or drug_type == "NA":
+            if not record_id or not key or drug_type == "NA":
                 continue
-            drug_types.setdefault(presentation_id, {}).setdefault(key, drug_type)
+            drug_types.setdefault(record_id, {}).setdefault(key, drug_type)
         return drug_types
 
 
 def load_target_cancers(path: Path, run_id: int | None = None) -> dict[str, str]:
     return {
-        presentation_id: annotation.target_cancer
-        for presentation_id, annotation in load_title_annotation_contexts(path, run_id).items()
+        record_id: annotation.target_cancer
+        for record_id, annotation in load_title_annotation_contexts(path, run_id).items()
     }
 
 
@@ -374,21 +411,22 @@ def load_title_annotation_contexts(path: Path, run_id: int | None = None) -> dic
             "author_is_commercial" if "author_is_commercial" in annotation_columns else "0 AS author_is_commercial"
         )
         context_expr = "drug_use_context" if "drug_use_context" in annotation_columns else "'ambiguous' AS drug_use_context"
+        id_expr = id_select_expr(connection, "title_annotations")
         return {
-            str(row["presentation_id"] or ""): TitleAnnotationContext(
+            str(row["record_id"] or ""): TitleAnnotationContext(
                 target_cancer=llm_report.clean_optional_label(row["target_cancer"]),
                 author_is_commercial=bool(row["author_is_commercial"]),
                 drug_use_context=llm_report.clean_drug_use_context(row["drug_use_context"]),
             )
             for row in connection.execute(
                 f"""
-                SELECT presentation_id, target_cancer, {commercial_expr}, {context_expr}
+                SELECT {id_expr}, target_cancer, {commercial_expr}, {context_expr}
                 FROM title_annotations
                 WHERE run_id = ?
                 """,
                 (run_id,),
             )
-            if str(row["presentation_id"] or "")
+            if str(row["record_id"] or "")
         }
 
 
@@ -483,18 +521,18 @@ def build_rows(
         title = meeting_record.title
         if is_late_phase_title(title):
             continue
-        presentation_id = meeting_record.record_id
+        record_id = meeting_record.record_id
         author = first_author(record)
         chembl_drugs = collapse_equivalent_chembl_drugs(title_report.find_drugs(title, patterns), equivalence_groups)
         llm_only = dedupe_llm_only_mentions(
             mention
-            for mention in llm_mentions.get(presentation_id, [])
+            for mention in llm_mentions.get(record_id, [])
             if is_reportable_llm_only_drug(mention.drug_name, blocked_drug_keys)
         )
         all_llm_only_drugs = "; ".join(unique_names(mention.drug_name for mention in llm_only))
         annotation = title_annotations.get(
-            presentation_id,
-            TitleAnnotationContext(target_cancer=target_cancers.get(presentation_id, "NA")),
+            record_id,
+            TitleAnnotationContext(target_cancer=target_cancers.get(record_id, "NA")),
         )
 
         for drug_name in chembl_drugs:
@@ -514,7 +552,7 @@ def build_rows(
                     reason=tier[1],
                     chembl_id=metadata.chembl_id,
                     chembl_max_phase=metadata.max_phase,
-                    drug_type=drug_type_for_name(presentation_id, metadata.name, llm_drug_types),
+                    drug_type=drug_type_for_name(record_id, metadata.name, llm_drug_types),
                     target_cancer=annotation.target_cancer,
                     author_is_commercial=annotation.author_is_commercial,
                     drug_use_context=annotation.drug_use_context,
@@ -554,11 +592,11 @@ def build_rows(
 
 
 def drug_type_for_name(
-    presentation_id: str,
+    record_id: str,
     drug_name: str,
     llm_drug_types: dict[str, dict[str, str]],
 ) -> str:
-    return llm_drug_types.get(presentation_id, {}).get(llm_report.normalize_drug_key(drug_name), "NA")
+    return llm_drug_types.get(record_id, {}).get(llm_report.normalize_drug_key(drug_name), "NA")
 
 
 def is_reportable_llm_only_drug(name: str, blocked_drug_keys: set[str] | None = None) -> bool:
@@ -693,13 +731,15 @@ def make_row(
     all_llm_only_drugs: str,
 ) -> dict[str, Any]:
     meeting_record = meeting_records.from_json_record(record)
-    country, country_iso3, country_source = infer_country(author["affiliation"])
+    country, country_iso3, country_source = infer_author_country(author)
     first_author_last_first = author_last_first(author["name"])
     return {
         "last_name": last_name_from_last_first(first_author_last_first),
         "first_author_last_first": first_author_last_first,
         "first_author": author["name"],
+        "first_author_city": author["city"],
         "first_author_affiliation": author["affiliation"],
+        "first_author_location": author["location"],
         "first_author_country": country,
         "first_author_country_iso3": country_iso3,
         "first_author_country_source": country_source,
@@ -718,8 +758,8 @@ def make_row(
         "llm_reason": llm_reason,
         "abstract_number": meeting_record.abstract_number,
         "title": meeting_record.title,
-        "presentation_id": meeting_record.record_id,
-        "asco_url": meeting_record.url,
+        "record_id": meeting_record.record_id,
+        "source_url": meeting_record.url,
         "journal_citation": meeting_record.journal_citation,
         "all_chembl_drugs": all_chembl_drugs,
         "all_llm_only_drugs": all_llm_only_drugs,
@@ -749,7 +789,9 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
         "last_name": 20,
         "first_author_last_first": 26,
         "first_author_country": 22,
+        "first_author_city": 22,
         "first_author_affiliation": 45,
+        "first_author_location": 30,
         "author_is_commercial": 18,
         "drug_name": 28,
         "drug_type": 28,
@@ -768,8 +810,8 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
         "llm_synonyms": 30,
         "llm_confidence": 16,
         "llm_reason": 55,
-        "presentation_id": 18,
-        "asco_url": 45,
+        "record_id": 18,
+        "source_url": 45,
         "journal_citation": 38,
         "all_chembl_drugs": 45,
         "all_llm_only_drugs": 45,
@@ -799,7 +841,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True, help="ASCO JSONL input file")
+    parser.add_argument("--input", type=Path, required=True, help="Meeting JSONL input file")
     parser.add_argument("--drug-db", type=Path, required=True, help="Expanded ChEMBL SQLite drug vocabulary")
     parser.add_argument("--llm-db", type=Path, required=True, help="LLM analysis SQLite database")
     parser.add_argument("--run-id", type=int, help="LLM run_id to use; defaults to latest run")

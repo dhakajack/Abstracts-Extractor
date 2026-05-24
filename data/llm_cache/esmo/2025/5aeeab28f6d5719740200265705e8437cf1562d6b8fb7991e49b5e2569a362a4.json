@@ -1,0 +1,225 @@
+{
+  "titles": [
+    {
+      "record_id": "ESMO2025-3156",
+      "target_cancer": "non-squamous NSCLC and untreated brain metastases (CA209-7WF/Break B5-BM-NSCLC/AIO-TRK-0220/ass)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Nivolumab",
+          "normalized_name": "Nivolumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicitly named drug in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "ipilimumab",
+          "normalized_name": "ipilimumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicitly named drug in title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "bevacizumab",
+          "normalized_name": "bevacizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicitly named drug in title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-6567",
+      "target_cancer": "advanced lung cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-5999",
+      "target_cancer": "stage III and high-risk stage II colon cancer patients",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-4185",
+      "target_cancer": "locally advanced dMMR colon cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-3920",
+      "target_cancer": "proficient MMR mCRC",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-3335",
+      "target_cancer": "advanced solid tumors with KRAS G12C mutation",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "HRS-7058",
+          "normalized_name": "HRS-7058",
+          "synonyms": [],
+          "drug_type": "KRAS G12C inhibitor (G12Ci)",
+          "confidence": "high",
+          "reason": "Named investigational compound in title with explicit mechanism/type",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4691",
+      "target_cancer": "KRAS G12D-mutant advanced solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "HRS-4642",
+          "normalized_name": "HRS-4642",
+          "synonyms": [],
+          "drug_type": "KRAS G12D inhibitor",
+          "confidence": "high",
+          "reason": "Named investigational compound in title with explicit mechanism/type",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4363",
+      "target_cancer": "patients with advanced or metastatic solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "INCB161734",
+          "normalized_name": "INCB161734",
+          "synonyms": [],
+          "drug_type": "novel oral KRAS G12D inhibitor",
+          "confidence": "high",
+          "reason": "Named investigational compound in title with explicit mechanism/type",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-1445",
+      "target_cancer": "patients (pts) with advanced/metastatic (adv/met) solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "DS-3939",
+          "normalized_name": "DS-3939",
+          "synonyms": [],
+          "drug_type": "TA-MUC1–directed antibody–drug conjugate (ADC)",
+          "confidence": "high",
+          "reason": "Named investigational compound in title with explicit modality (ADC)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3395",
+      "target_cancer": "MET-amplified (MET-amp) advanced solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Telisotuzumab adizutecan (ABBV-400; Temab-A)",
+          "normalized_name": "Telisotuzumab adizutecan",
+          "synonyms": [
+            "ABBV-400",
+            "Temab-A"
+          ],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name in title with parenthetical alternate names",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-2360",
+      "target_cancer": "older cancer patients",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-2370",
+      "target_cancer": "hematological cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-2802",
+      "target_cancer": "advanced cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-2912",
+      "target_cancer": "breast cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-3163",
+      "target_cancer": "non-small cell lung cancer or melanoma",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-5673",
+      "target_cancer": "hormone receptor-positive breast cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6447",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6666",
+      "target_cancer": "cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6933",
+      "target_cancer": "cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-7014",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    }
+  ]
+}

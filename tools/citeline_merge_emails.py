@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge matched Citeline investigator emails into an ASCO workbook."""
+"""Merge matched Citeline investigator emails into an early-author workbook."""
 
 from __future__ import annotations
 
@@ -41,6 +41,34 @@ def normalize_person_name(value: str) -> str:
 
 def compact_key(value: str) -> str:
     return matcher.compact_key(value)
+
+
+def citeline_compact_key(value: str) -> str:
+    return matcher.citeline_compact_key(value)
+
+
+def compound_last_name_prefix_key(first: str, last: str) -> str:
+    first_tokens = matcher.normalize_person_name(first).split()
+    last_tokens = matcher.normalize_person_name(last).split()
+    if not first_tokens or len(last_tokens) < 2:
+        return ""
+    return citeline_compact_key(" ".join((first_tokens[0], last_tokens[0])))
+
+
+def context_required_record(record: matcher.SourceInvestigator) -> matcher.SourceInvestigator:
+    return matcher.SourceInvestigator(
+        source_name=record.source_name,
+        email=record.email,
+        country=record.country,
+        subdivision=record.subdivision,
+        city=record.city,
+        organizations=record.organizations,
+        metadata={
+            **record.metadata,
+            "name_key_requires_context": True,
+            "name_key_reason": "compound_last_name_prefix",
+        },
+    )
 
 
 def first_present(row: tuple[Any, ...], columns: dict[str, int], candidates: Iterable[str]) -> str:
@@ -159,12 +187,15 @@ def load_citeline_records(path: Path) -> tuple[dict[str, list[matcher.SourceInve
             metadata={"source": "citeline"},
         )
 
-        keys = {compact_key(display)}
+        keys = {citeline_compact_key(display)}
         if first or last:
-            keys.add(compact_key(" ".join(part for part in (first, last) if part)))
+            keys.add(citeline_compact_key(" ".join(part for part in (first, last) if part)))
         keys.discard("")
         for key in keys:
             by_key.setdefault(key, []).append(record)
+        weak_key = compound_last_name_prefix_key(first, last)
+        if weak_key and weak_key not in keys:
+            by_key.setdefault(weak_key, []).append(context_required_record(record))
     return by_key, tuple(warnings)
 
 
@@ -202,11 +233,13 @@ def query_from_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matc
 
     country = value("firstauthorcountry")
     affiliation = value("firstauthoraffiliation")
+    location = value("firstauthorlocation")
     return matcher.QueryInvestigator(
-        name=value("firstauthor"),
+        name=matcher.citeline_name_variant(value("firstauthor")),
         country=country,
         affiliation=affiliation,
-        subdivision=matcher.infer_subdivision(affiliation, country),
+        location=location,
+        subdivision=matcher.infer_subdivision(location or affiliation, country),
     )
 
 
@@ -266,7 +299,7 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--early-report", type=Path, required=True, help="ASCO early-author workbook")
+    parser.add_argument("--early-report", type=Path, required=True, help="Early-author workbook")
     parser.add_argument("--citeline-export", type=Path, required=True, help="Citeline investigator export workbook")
     parser.add_argument("--out", type=Path, required=True, help="Output enriched workbook")
     return parser

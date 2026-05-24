@@ -9,20 +9,20 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-import asco_llm_drug_discovery as llm
-import asco_title_report as report
+import title_llm_drug_discovery as llm
+import title_drug_report as report
 
 
 class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_parse_response_subtracts_chembl_matches(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p1",
+                record_id="p1",
                 abstract_number="1073",
                 title="Ribociclib plus ABC-123 in breast cancer",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=("RIBOCICLIB",),
             )
@@ -30,7 +30,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p1",
+                    "record_id": "p1",
                     "mentions": [
                         {
                             "span_text": "Ribociclib",
@@ -59,15 +59,42 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertTrue(mentions[0].chembl_matched)
         self.assertFalse(mentions[1].chembl_matched)
 
+    def test_parse_response_accepts_legacy_presentation_id_payload(self):
+        batch = [
+            llm.TitleInput("p1legacy", "1073", "Ribociclib plus ABC-123 in breast cancer", "", "", "", "", ())
+        ]
+        payload = {
+            "titles": [
+                {
+                    "presentation_id": "p1legacy",
+                    "mentions": [
+                        {
+                            "span_text": "ABC-123",
+                            "normalized_name": "ABC-123",
+                            "drug_type": "NA",
+                            "confidence": "medium",
+                            "reason": "drug-like development code",
+                            "is_therapeutic_agent": True,
+                        },
+                    ],
+                }
+            ]
+        }
+
+        mentions = llm.parse_llm_response(payload, batch, set())
+
+        self.assertEqual(len(mentions), 1)
+        self.assertEqual(mentions[0].record_id, "p1legacy")
+
     def test_parse_response_extracts_drug_types_and_target_cancer(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p1a",
+                record_id="p1a",
                 abstract_number="1",
                 title="A phase 1a study of monoclonal antibody tipimab and VEGFR-receptor inhibitor fusumib in NSCLC",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -75,7 +102,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p1a",
+                    "record_id": "p1a",
                     "target_cancer": "NSCLC",
                     "author_is_commercial": True,
                     "drug_use_context": "interventional",
@@ -119,12 +146,12 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_suffix_only_type_does_not_infer_drug_type_but_cancer_is_extracted(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p1b",
+                record_id="p1b",
                 abstract_number="1",
                 title="Biomarker analysis of tipimab in NSCLC",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -132,7 +159,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p1b",
+                    "record_id": "p1b",
                     "target_cancer": "NA",
                     "author_is_commercial": False,
                     "drug_use_context": "other",
@@ -167,7 +194,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p1c",
+                    "record_id": "p1c",
                     "target_cancer": "lung cancer",
                     "author_is_commercial": False,
                     "drug_use_context": "diagnostic",
@@ -208,12 +235,12 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_biology_receptor_status_can_be_recorded_as_non_therapeutic(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p2",
+                record_id="p2",
                 abstract_number="2",
                 title="Therapy in human epidermal growth factor receptor 2-negative breast cancer",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -221,7 +248,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p2",
+                    "record_id": "p2",
                     "mentions": [
                         {
                             "span_text": "human epidermal growth factor receptor 2-negative",
@@ -245,7 +272,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_build_title_inputs_uses_existing_chembl_matcher(self):
         records = [
             {
-                "presentation_id": "p3",
+                "record_id": "p3",
                 "abstract_number": "3",
                 "title_text": "Study of ABT-199 and XYZ-001",
                 "authors": [{"name": "First A", "affiliation": "Example Biotech, Boston, MA"}, {"name": "Second B"}],
@@ -280,18 +307,18 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
 
         titles = llm.build_title_inputs(records, patterns)
 
-        self.assertEqual(titles[0].presentation_id, "ESMO-1")
+        self.assertEqual(titles[0].record_id, "ESMO-1")
         self.assertEqual(titles[0].abstract_number, "LBA7")
         self.assertEqual(titles[0].chembl_drugs, ("venetoclax",))
         self.assertEqual(titles[0].first_author, "Maria Garcia")
         self.assertEqual(titles[0].first_author_affiliation, "Example Biotech, Madrid, Spain")
         self.assertEqual(titles[0].other_authors, "Second Author")
-        self.assertEqual(titles[0].asco_url, "https://example.org/esmo/LBA7")
+        self.assertEqual(titles[0].source_url, "https://example.org/esmo/LBA7")
         self.assertEqual(titles[0].journal_citation, "Ann Oncol test")
 
     def test_sqlite_schema_stores_run_batch_and_mentions(self):
         mention = llm.LlmMention(
-            presentation_id="p4",
+            record_id="p4",
             span_text="XYZ-001",
             normalized_name="XYZ-001",
             confidence="medium",
@@ -326,7 +353,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                     (run_id,),
                 ).fetchone()
                 annotation = connection.execute(
-                    "select target_cancer, author_is_commercial, drug_use_context from title_annotations where run_id = ? and presentation_id = 'p4'",
+                    "select target_cancer, author_is_commercial, drug_use_context from title_annotations where run_id = ? and record_id = 'p4'",
                     (run_id,),
                 ).fetchone()
                 loaded_annotations = llm.load_title_annotations(connection, run_id)
@@ -340,7 +367,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         batch = [
             llm.TitleInput("p5", "5", "Title with ABC-123", "", "", "", "", ()),
         ]
-        cached = {"titles": [{"presentation_id": "p5", "mentions": []}]}
+        cached = {"titles": [{"record_id": "p5", "mentions": []}]}
         with tempfile.TemporaryDirectory() as directory:
             cache_path = Path(directory) / "cached.json"
             cache_path.write_text(json.dumps(cached), encoding="utf-8")
@@ -358,7 +385,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                     """
                     CREATE TABLE drug_mentions (
                         run_id INTEGER,
-                        presentation_id TEXT,
+                        record_id TEXT,
                         span_text TEXT,
                         normalized_name TEXT,
                         confidence TEXT,
@@ -367,7 +394,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
                         chembl_matched INTEGER,
                         match_category TEXT,
                         synonyms_json TEXT NOT NULL DEFAULT '[]',
-                        PRIMARY KEY (run_id, presentation_id, normalized_name, span_text, match_category)
+                        PRIMARY KEY (run_id, record_id, normalized_name, span_text, match_category)
                     );
                     """
                 )
@@ -380,15 +407,37 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         self.assertIn("author_is_commercial", annotation_columns)
         self.assertIn("drug_use_context", annotation_columns)
 
+    def test_load_title_annotations_reads_legacy_presentation_id_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "analysis.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE title_annotations (
+                        run_id INTEGER,
+                        presentation_id TEXT,
+                        target_cancer TEXT,
+                        author_is_commercial INTEGER,
+                        drug_use_context TEXT
+                    );
+                    INSERT INTO title_annotations VALUES (1, 'p-old', 'NSCLC', 1, 'interventional');
+                    """
+                )
+                annotations = llm.load_title_annotations(connection, 1)
+
+        self.assertIn("p-old", annotations)
+        self.assertEqual(annotations["p-old"].target_cancer, "NSCLC")
+        self.assertTrue(annotations["p-old"].author_is_commercial)
+
     def test_parenthetical_codes_are_stored_as_synonyms(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p6",
+                record_id="p6",
                 abstract_number="1072",
                 title="A phase 1/2 trial of tersolisib (LY4064809/STX-478).",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -396,7 +445,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p6",
+                    "record_id": "p6",
                     "mentions": [
                         {
                             "span_text": "tersolisib (LY4064809/STX-478)",
@@ -422,12 +471,12 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_brand_and_code_synonyms_are_preserved(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p7",
+                record_id="p7",
                 abstract_number="4106",
                 title="Safety and efficacy of puxitatug samrotecan (Puxi-Sam, AZD8205).",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -435,7 +484,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p7",
+                    "record_id": "p7",
                     "mentions": [
                         {
                             "span_text": "puxitatug samrotecan (Puxi-Sam, AZD8205)",
@@ -460,12 +509,12 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_class_and_modality_phrases_are_excluded_after_llm_response(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p8",
+                record_id="p8",
                 abstract_number="1112",
                 title="Treated with CDK4/6 inhibitors and CAR T-cell therapy.",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -473,7 +522,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p8",
+                    "record_id": "p8",
                     "mentions": [
                         {
                             "span_text": "CDK4/6 inhibitors",
@@ -527,12 +576,12 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
     def test_leading_study_name_before_colon_is_excluded(self):
         batch = [
             llm.TitleInput(
-                presentation_id="p9",
+                record_id="p9",
                 abstract_number="144",
                 title="CAR-144: A phase 1 study of umbolomab in lung cancer.",
                 first_author="First A",
                 other_authors="",
-                asco_url="",
+                source_url="",
                 journal_citation="",
                 chembl_drugs=(),
             )
@@ -540,7 +589,7 @@ class LlmDrugDiscoveryTest(unittest.TestCase):
         payload = {
             "titles": [
                 {
-                    "presentation_id": "p9",
+                    "record_id": "p9",
                     "mentions": [
                         {
                             "span_text": "CAR-144",

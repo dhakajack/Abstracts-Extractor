@@ -112,6 +112,7 @@ class QueryInvestigator:
     name: str
     country: str = ""
     affiliation: str = ""
+    location: str = ""
     subdivision: str = ""
 
 
@@ -163,6 +164,32 @@ def compact_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", normalize_person_name(value))
 
 
+def citeline_name_variant(value: str) -> str:
+    normalized = normalize_person_name(value)
+    tokens = normalized.split()
+    if len(tokens) < 3:
+        return display_name_from_tokens(tokens)
+    if contains_compound_surname_particle(tokens):
+        return display_name_from_tokens(tokens)
+    return display_name_from_tokens([tokens[0], tokens[1][0], tokens[-1]])
+
+
+def citeline_compact_key(value: str) -> str:
+    return compact_key(citeline_name_variant(value))
+
+
+def display_name_from_tokens(tokens: Iterable[str]) -> str:
+    return " ".join(token.upper() if len(token) == 1 else token.capitalize() for token in tokens)
+
+
+def contains_compound_surname_particle(tokens: list[str]) -> bool:
+    return any(token in {"da", "de", "del", "der", "di", "la", "le", "van", "von"} for token in tokens[1:-1])
+
+
+def requires_context_name_match(record: SourceInvestigator) -> bool:
+    return bool(record.metadata.get("name_key_requires_context"))
+
+
 def match_investigator(
     query: QueryInvestigator,
     records_by_name: dict[str, list[SourceInvestigator]],
@@ -177,7 +204,7 @@ def match_investigator(
     candidates = tuple(records_by_name.get(compact_key(query.name), []))
     if not candidates:
         return MatchDecision("no_match", None, (), "no_name_match", tuple(warning_values))
-    if len(candidates) == 1:
+    if len(candidates) == 1 and not requires_context_name_match(candidates[0]):
         return decision_for_selected(candidates[0], candidates, "unique_name", tuple(warning_values))
 
     remaining = list(candidates)
@@ -194,7 +221,9 @@ def match_investigator(
             else:
                 return MatchDecision("multiple_matches", None, candidates, "country_mismatch", tuple(warning_values))
 
-    query_subdivision = query.subdivision or infer_subdivision(query.affiliation, query.country)
+    query_subdivision = query.subdivision or infer_subdivision(query.location, query.country) or infer_subdivision(
+        query.affiliation, query.country
+    )
     if query_subdivision and "missing_source_subdivision" not in warning_values:
         if not any(clean_cell(record.subdivision) for record in remaining):
             warning_values.append("missing_source_subdivision")

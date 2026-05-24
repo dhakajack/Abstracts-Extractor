@@ -87,11 +87,11 @@ class AscoMemberLookupTest(unittest.TestCase):
             path = Path(directory) / "input.xlsx"
             write_workbook(
                 path,
-                ["first_author", "first_author_country", "first_author_affiliation"],
+                ["first_author", "first_author_country", "first_author_affiliation", "first_author_location"],
                 [
-                    ["Alice Smith", "United States", "Cancer Center, Houston, TX, USA"],
-                    ["Alice Smith", "United States", "Cancer Center, Houston, TX, USA"],
-                    ["Bob Jones", "France", "Gustave Roussy, France"],
+                    ["Alice Smith", "United States", "Cancer Center", "Houston, TX, USA"],
+                    ["Alice Smith", "United States", "Cancer Center", "Houston, TX, USA"],
+                    ["Bob Jones", "France", "Gustave Roussy", "Villejuif, France"],
                 ],
             )
 
@@ -99,6 +99,9 @@ class AscoMemberLookupTest(unittest.TestCase):
 
         self.assertEqual([query.name for query in queries], ["Alice Smith", "Bob Jones"])
         self.assertEqual(set(by_key), {matcher.compact_key("Alice Smith"), matcher.compact_key("Bob Jones")})
+        self.assertEqual(queries[0].affiliation, "Cancer Center")
+        self.assertEqual(queries[0].location, "Houston, TX, USA")
+        self.assertEqual(queries[0].subdivision, "TX")
 
     def test_lookup_cache_round_trip_and_skips_search(self):
         with tempfile.TemporaryDirectory() as directory:

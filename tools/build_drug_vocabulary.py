@@ -2,7 +2,7 @@
 """Build a cancer-focused drug vocabulary from ChEMBL.
 
 SQLite is the canonical output. A TSV export can also be written for inspection,
-manual experiments, and compatibility with tools/asco_title_report.py's
+manual experiments, and compatibility with tools/title_drug_report.py's
 lightweight CSV/TSV input path.
 """
 

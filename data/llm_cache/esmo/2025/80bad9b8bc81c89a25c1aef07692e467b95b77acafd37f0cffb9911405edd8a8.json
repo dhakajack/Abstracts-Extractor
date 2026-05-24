@@ -1,0 +1,311 @@
+{
+  "titles": [
+    {
+      "record_id": "ESMO2025-4030",
+      "target_cancer": "advanced ovarian cancer (OC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Fuzuloparib (FZPL) monotherapy or in combination with apatinib (APA) as first-line (1L) maintenance therapy in advanced ovarian cancer (OC): Final analysis of the FZOCUS-1 trial",
+          "normalized_name": "Fuzuloparib",
+          "synonyms": [
+            "FZPL"
+          ],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicitly named in the title (with parenthetical code)",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Fuzuloparib (FZPL) monotherapy or in combination with apatinib (APA) as first-line (1L) maintenance therapy in advanced ovarian cancer (OC): Final analysis of the FZOCUS-1 trial",
+          "normalized_name": "apatinib",
+          "synonyms": [
+            "APA"
+          ],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicitly named in the title (with parenthetical code)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3822",
+      "target_cancer": "high-risk stage III-IV epithelial ovarian cancer (EOC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "ICON8B: GCIG phase III randomised trial comparing first-line weekly dose-dense chemotherapy + bevacizumab to three-weekly chemotherapy + bevacizumab in high-risk stage III-IV epithelial ovarian cancer (EOC): Final overall survival (OS) analysis",
+          "normalized_name": "bevacizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-2437",
+      "target_cancer": "patients with cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-5674",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6122",
+      "target_cancer": "Pan-cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-7339",
+      "target_cancer": "MMRd solid tumors",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-7416",
+      "target_cancer": "rare cancer patients (pts)",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-6980",
+      "target_cancer": "patients with rare cancers",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-1063",
+      "target_cancer": "early-onset cancer",
+      "author_is_commercial": false,
+      "drug_use_context": "other",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-1944",
+      "target_cancer": "NA",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "PIK3CA helical but not kinase mutations and enrichment of M2 macrophages predict response to taselisib in the LORELEI phase II randomized trial",
+          "normalized_name": "taselisib",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (LORELEI phase II randomized trial)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-2947",
+      "target_cancer": "melanoma",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-7642",
+      "target_cancer": "relapsed/refractory large B-cell lymphoma",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-5638",
+      "target_cancer": "refractory/relapsed extranodal natural killer/t cell lymphoma, nasal type (r/r-ENKTL)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Anti-PD-1-antibody (tislelizumab) combined with chidamide, lenalidomide and etoposide for the treatment of refractory/relapsed extranodal natural killer/t cell lymphoma, nasal type (r/r-ENKTL): Preliminary results from a prospective, multicenter, single-arm, phase II trial",
+          "normalized_name": "tislelizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (parenthetical identifies it as anti-PD-1-antibody)",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Anti-PD-1-antibody (tislelizumab) combined with chidamide, lenalidomide and etoposide for the treatment of refractory/relapsed extranodal natural killer/t cell lymphoma, nasal type (r/r-ENKTL): Preliminary results from a prospective, multicenter, single-arm, phase II trial",
+          "normalized_name": "chidamide",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Anti-PD-1-antibody (tislelizumab) combined with chidamide, lenalidomide and etoposide for the treatment of refractory/relapsed extranodal natural killer/t cell lymphoma, nasal type (r/r-ENKTL): Preliminary results from a prospective, multicenter, single-arm, phase II trial",
+          "normalized_name": "lenalidomide",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Anti-PD-1-antibody (tislelizumab) combined with chidamide, lenalidomide and etoposide for the treatment of refractory/relapsed extranodal natural killer/t cell lymphoma, nasal type (r/r-ENKTL): Preliminary results from a prospective, multicenter, single-arm, phase II trial",
+          "normalized_name": "etoposide",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-3111",
+      "target_cancer": "intermediate and high-risk oropharyngeal cancer (OPC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Results from CompARE phase III RCT: Neoadjuvant durvalumab plus chemoradiotherapy (CRT) followed by adjuvant durvalumab immunotherapy (IO) vs CRT alone in intermediate and high-risk oropharyngeal cancer (OPC)",
+          "normalized_name": "durvalumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (used neoadjuvantly and adjuvantly)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-4498",
+      "target_cancer": "resected stage III/IV head and neck squamous cell carcinoma",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Phase III trial of adjuvant nimotuzumab plus cisplatin-based chemoradiotherapy in resected stage III/IV head and neck squamous cell carcinoma",
+          "normalized_name": "nimotuzumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Phase III trial of adjuvant nimotuzumab plus cisplatin-based chemoradiotherapy in resected stage III/IV head and neck squamous cell carcinoma",
+          "normalized_name": "cisplatin",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (cisplatin-based chemoradiotherapy)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-5240",
+      "target_cancer": "locally advanced squamous cell carcinoma of the head and neck (CAMORAL)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Perioperative camrelizumab plus chemotherapy in locally advanced squamous cell carcinoma of the head and neck (CAMORAL): A multicenter, open-label, randomized, phase II Study",
+          "normalized_name": "camrelizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (perioperative setting)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-6985",
+      "target_cancer": "locally advanced head and neck squamous cell carcinoma (HNSCC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Postoperative adjuvant radiochemotherapy with cisplatin (aRCH) vs. aRCH plus pembrolizumab in locally advanced head and neck squamous cell carcinoma (HNSCC): First data of the ADRISK trial",
+          "normalized_name": "cisplatin",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "Postoperative adjuvant radiochemotherapy with cisplatin (aRCH) vs. aRCH plus pembrolizumab in locally advanced head and neck squamous cell carcinoma (HNSCC): First data of the ADRISK trial",
+          "normalized_name": "pembrolizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (comparison arm includes pembrolizumab)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-2191",
+      "target_cancer": "recurrent high-grade glioma",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": []
+    },
+    {
+      "record_id": "ESMO2025-4151",
+      "target_cancer": "mesothelin expressing platinum-resistant epithelial ovarian cancer patients",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "NI-1801, a mesothelin x CD47 bispecific antibody: Safety and activity as single agent and in combination with pembrolizumab, in heavily pretreated (≥ 4 prior lines) mesothelin expressing platinum-resistant epithelial ovarian cancer patients",
+          "normalized_name": "NI-1801",
+          "synonyms": [],
+          "drug_type": "bispecific antibody",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title and is described as a mesothelin x CD47 bispecific antibody",
+          "is_therapeutic_agent": true
+        },
+        {
+          "span_text": "NI-1801, a mesothelin x CD47 bispecific antibody: Safety and activity as single agent and in combination with pembrolizumab, in heavily pretreated (≥ 4 prior lines) mesothelin expressing platinum-resistant epithelial ovarian cancer patients",
+          "normalized_name": "pembrolizumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (used in combination)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    },
+    {
+      "record_id": "ESMO2025-1152",
+      "target_cancer": "heavily pretreated, anti-PD1/-L1 relapsed/refractory non-squamous non-small cell lung cancer (NSCLC), urothelial cancer (UC) and hepatocellular cancer (HCC)",
+      "author_is_commercial": false,
+      "drug_use_context": "interventional",
+      "mentions": [
+        {
+          "span_text": "Long-term follow-up GDFATHER-01 trial: GDF-15 neutralization combined with nivolumab can enable deep, long-term remission in heavily pretreated, anti-PD1/-L1 relapsed/refractory non-squamous non-small cell lung cancer (NSCLC), urothelial cancer (UC) and hepatocellular cancer (HCC)",
+          "normalized_name": "nivolumab",
+          "synonyms": [],
+          "drug_type": "NA",
+          "confidence": "high",
+          "reason": "Explicit drug name appears in the title (combined with GDF-15 neutralization)",
+          "is_therapeutic_agent": true
+        }
+      ]
+    }
+  ]
+}
