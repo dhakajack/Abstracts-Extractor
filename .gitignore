@@ -15,11 +15,11 @@ __pycache__/
 !.env.example
 
 # Generated ASCO collection outputs and raw response caches
-data/*.jsonl
-data/*.json
-data/*.csv
-data/*.xlsx
-data/*.sqlite
+data/**/*.jsonl
+data/**/*.json
+data/**/*.csv
+data/**/*.xlsx
+data/**/*.sqlite
 data/raw/
 data/citeline/
 
