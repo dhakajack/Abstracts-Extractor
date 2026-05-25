@@ -35,6 +35,7 @@ Source-specific tools:
 
 - `tools/asco_collect.py`: ASCO-family GraphQL collector.
 - `tools/abstractsonline_collect.py`: AbstractsOnline PP8/OE3 collector, first used for AACR.
+- `tools/ash_collect.py`: ASH vmRevolution/m-anage collector.
 - `tools/esmo_collect.py`: cslide collector for ESMO-family meetings.
 - `tools/asco_member_lookup.py`: optional ASCO myConnection email enrichment adapter.
 
@@ -205,6 +206,38 @@ AACR membership/directory resources have not provided displayed recipient email
 addresses suitable for automated enrichment. Treat Citeline as the email source
 for AACR/AbstractsOnline workflows unless a future source-specific adapter is
 added.
+
+### ASH Annual Meeting
+
+The ASH collector targets the vmRevolution/m-anage JSON API behind
+`submit.hematology.org`. Use the ASH vmRevolution event id for the year being
+collected; for ASH 2025 this was `687`. The collector writes one
+`meeting_record.v1` record per abstract resource and keeps source-specific API
+ids and raw author details in `source_metadata`.
+
+ASH 2025 sample:
+
+```bash
+.venv/bin/python tools/ash_collect.py \
+  --vm-event-id 687 \
+  --year 2025 \
+  --meeting-name "ASH Annual Meeting" \
+  --record-prefix ASH2025 \
+  --limit 200 \
+  --out data/ash_2025_sample200.jsonl \
+  --cache-dir data/raw/ash/2025 \
+  --delay 1 \
+  --jitter 0.5
+```
+
+Add `--fetch-details` when richer author affiliation records are needed. ASH
+API author records do not expose recipient email addresses; use Citeline for
+email enrichment.
+
+ASH covers many hematology topics that are not cancer outreach targets. Review
+ASH outputs carefully to exclude non-cancer hematology abstracts; this is
+usually most efficient on the early drug author report after title-drug
+discovery has narrowed the record set.
 
 ## Drug Vocabulary And Title Reports
 

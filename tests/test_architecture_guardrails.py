@@ -6,6 +6,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = PROJECT_ROOT / "tools"
 SOURCE_METADATA_ALLOWED = {
     "abstractsonline_collect.py",
+    "ash_collect.py",
     "asco_collect.py",
     "esmo_collect.py",
     "meeting_records.py",
