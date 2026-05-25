@@ -232,6 +232,10 @@ Template-Id: test-template-v1
             )
             headers, rows = read_workbook(out_path)
             row = rows[0]
+            from openpyxl import load_workbook
+
+            sheet = load_workbook(out_path).active
+            row_heights = (sheet.row_dimensions[1].height, sheet.row_dimensions[2].height)
 
         self.assertEqual(created, 1)
         self.assertEqual(len(adapter.drafts), 1)
@@ -243,6 +247,7 @@ Template-Id: test-template-v1
         self.assertEqual(row[headers.index("email_status")], "draft_created")
         self.assertEqual(row[headers.index("email_sent")], None)
         self.assertEqual(row[headers.index("email_outlook_entry_id")], "entry-1")
+        self.assertEqual(row_heights, (15, 15))
 
     def test_draft_embeds_relative_local_image_once(self):
         with tempfile.TemporaryDirectory() as directory:

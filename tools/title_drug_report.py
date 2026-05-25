@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import meeting_records
+import excel_formatting
 
 
 REPORT_COLUMNS = [
@@ -311,6 +312,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
             alignment.vertical = "top"
             cell.alignment = alignment
 
+    excel_formatting.set_standard_row_heights(sheet)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
 

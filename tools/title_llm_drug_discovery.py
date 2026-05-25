@@ -18,6 +18,7 @@ from typing import Any, Iterable
 
 import title_drug_report as title_report
 import meeting_records
+import excel_formatting
 
 
 PROMPT_VERSION = "meeting-title-drug-discovery-v1-title-annotations"
@@ -965,6 +966,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
             alignment.vertical = "top"
             cell.alignment = alignment
 
+    excel_formatting.set_standard_row_heights(sheet)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
 

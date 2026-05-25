@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -16,6 +17,7 @@ from typing import Any, Iterable
 import title_llm_drug_discovery as llm_report
 import title_drug_report as title_report
 import meeting_records
+import excel_formatting
 import pycountry
 
 import build_drug_vocabulary as vocab
@@ -24,6 +26,7 @@ import build_drug_vocabulary as vocab
 OUTREACH_COLUMNS = [
     "last_name",
     "first_author_last_first",
+    "paste_into_citeline",
     "first_author_country",
     "first_author_city",
     "first_author_affiliation",
@@ -169,6 +172,63 @@ def last_name_from_last_first(value: str) -> str:
     if "," in cleaned:
         return cleaned.split(",", 1)[0].strip()
     return cleaned
+
+
+UMLAUT_PLACEHOLDERS = {
+    "ä": "\0AE_LOWER\0",
+    "Ä": "\0AE_UPPER\0",
+    "ö": "\0OE_LOWER\0",
+    "Ö": "\0OE_UPPER\0",
+    "ü": "\0UE_LOWER\0",
+    "Ü": "\0UE_UPPER\0",
+}
+
+
+def normalize_citeline_paste_text(value: str) -> str:
+    cleaned = title_report.clean_cell(value)
+    for character, placeholder in UMLAUT_PLACEHOLDERS.items():
+        cleaned = cleaned.replace(character, placeholder)
+    cleaned = unicodedata.normalize("NFKD", cleaned)
+    cleaned = "".join(character for character in cleaned if not unicodedata.combining(character))
+    for character, placeholder in UMLAUT_PLACEHOLDERS.items():
+        cleaned = cleaned.replace(placeholder, character)
+    return cleaned
+
+
+def citeline_given_names(value: str) -> str:
+    tokens = [token for token in normalize_citeline_paste_text(value).split() if token]
+    if not tokens:
+        return ""
+    first = strip_initial_period(tokens[0])
+    middle = [initial_from_name_token(token) for token in tokens[1:]]
+    return " ".join(part for part in (first, *middle) if part)
+
+
+def strip_initial_period(value: str) -> str:
+    cleaned = title_report.clean_cell(value)
+    if re.fullmatch(r"[A-Za-z]\.", cleaned):
+        return cleaned[:1]
+    return cleaned
+
+
+def initial_from_name_token(value: str) -> str:
+    cleaned = strip_initial_period(value)
+    match = re.search(r"[A-Za-z0-9]", cleaned)
+    return match.group(0).upper() if match else ""
+
+
+def paste_into_citeline_name(name: str) -> str:
+    last_first = author_last_first(name)
+    if "," not in last_first:
+        return normalize_citeline_paste_text(strip_initial_period(last_first))
+    parts = [part.strip() for part in last_first.split(",")]
+    last = normalize_citeline_paste_text(parts[0])
+    given = citeline_given_names(parts[1] if len(parts) > 1 else "")
+    suffix = ", ".join(normalize_citeline_paste_text(part) for part in parts[2:] if part)
+    value = f"{last}, {given}" if given else last
+    if suffix:
+        value = f"{value}, {suffix}"
+    return value
 
 
 def first_author(record: dict[str, Any]) -> dict[str, str]:
@@ -732,6 +792,7 @@ def make_row(
     return {
         "last_name": last_name_from_last_first(first_author_last_first),
         "first_author_last_first": first_author_last_first,
+        "paste_into_citeline": paste_into_citeline_name(author["name"]),
         "first_author": author["name"],
         "first_author_city": author["city"],
         "first_author_affiliation": author["affiliation"],
@@ -784,6 +845,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     widths_by_column = {
         "last_name": 20,
         "first_author_last_first": 26,
+        "paste_into_citeline": 26,
         "first_author_country": 22,
         "first_author_city": 22,
         "first_author_affiliation": 45,
@@ -831,6 +893,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
             alignment.wrap_text = True
             alignment.vertical = "top"
             cell.alignment = alignment
+    excel_formatting.set_standard_row_heights(sheet)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
 

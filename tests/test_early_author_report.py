@@ -46,6 +46,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
         expected_outreach_columns = [
             "last_name",
             "first_author_last_first",
+            "paste_into_citeline",
             "first_author_country",
             "first_author_city",
             "first_author_affiliation",
@@ -78,9 +79,23 @@ class EarlyAuthorReportTest(unittest.TestCase):
             "all_llm_only_drugs",
         }
 
-        self.assertEqual(early.REPORT_COLUMNS[:13], expected_outreach_columns)
+        self.assertEqual(early.REPORT_COLUMNS[: len(expected_outreach_columns)], expected_outreach_columns)
         self.assertEqual(set(early.REPORT_COLUMNS), expected_all_columns)
         self.assertEqual(len(early.REPORT_COLUMNS), len(expected_all_columns))
+
+    def test_paste_into_citeline_name_uses_citeline_friendly_initials(self):
+        self.assertEqual(early.paste_into_citeline_name("E. Garralda"), "Garralda, E")
+        self.assertEqual(early.paste_into_citeline_name("Garralda, E."), "Garralda, E")
+        self.assertEqual(early.paste_into_citeline_name("T. A. Yap"), "Yap, T A")
+        self.assertEqual(early.paste_into_citeline_name("Timothy Anthony Yap"), "Yap, Timothy A")
+        self.assertEqual(early.paste_into_citeline_name("Alice Smith"), "Smith, Alice")
+        self.assertEqual(early.paste_into_citeline_name("Eileen M. O'Reilly"), "O'Reilly, Eileen M")
+        self.assertEqual(early.paste_into_citeline_name("Ghassan K. Abou-Alfa"), "Abou-Alfa, Ghassan K")
+        self.assertEqual(early.paste_into_citeline_name("Roth, Gaël"), "Roth, Gael")
+        self.assertEqual(early.paste_into_citeline_name("Michael Möhler"), "Möhler, Michael")
+        self.assertEqual(early.paste_into_citeline_name("Möhler, Michael"), "Möhler, Michael")
+        self.assertEqual(early.paste_into_citeline_name("Anna Müller"), "Müller, Anna")
+        self.assertEqual(early.paste_into_citeline_name("Ünal, Özlem"), "Ünal, Özlem")
 
     def test_write_xlsx_groups_and_collapses_diagnostic_columns(self):
         row = {column: "" for column in early.REPORT_COLUMNS}
@@ -88,6 +103,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
             {
                 "last_name": "Author",
                 "first_author_last_first": "Author, First",
+                "paste_into_citeline": "First Author",
                 "first_author_country": "United States",
                 "first_author_city": "Boston",
                 "first_author_affiliation": "Cancer Center",
@@ -112,15 +128,21 @@ class EarlyAuthorReportTest(unittest.TestCase):
 
         headers = [cell.value for cell in sheet[1]]
         self.assertEqual(headers, early.REPORT_COLUMNS)
-        for column_letter in "ABCDEFGHIJKLM":
+        from openpyxl.utils import get_column_letter
+
+        for index in range(1, len(early.OUTREACH_COLUMNS) + 1):
+            column_letter = get_column_letter(index)
             self.assertFalse(sheet.column_dimensions[column_letter].hidden)
             self.assertEqual(sheet.column_dimensions[column_letter].outlineLevel, 0)
-        diagnostic_group = sheet.column_dimensions["N"]
-        self.assertEqual(diagnostic_group.min, 14)
+        diagnostic_start = len(early.OUTREACH_COLUMNS) + 1
+        diagnostic_group = sheet.column_dimensions[get_column_letter(diagnostic_start)]
+        self.assertEqual(diagnostic_group.min, diagnostic_start)
         self.assertEqual(diagnostic_group.max, len(early.REPORT_COLUMNS))
         self.assertTrue(diagnostic_group.hidden)
         self.assertEqual(diagnostic_group.outlineLevel, 1)
-        self.assertTrue(sheet.column_dimensions["AD"].collapsed)
+        self.assertTrue(sheet.column_dimensions[get_column_letter(len(early.REPORT_COLUMNS) + 1)].collapsed)
+        self.assertEqual(sheet.row_dimensions[1].height, 15)
+        self.assertEqual(sheet.row_dimensions[2].height, 15)
 
     def test_phase_tiers(self):
         cases = {

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import investigator_matcher as matcher
+import citeline_aliases
 
 
 DEFAULT_START_URL = "https://clinicalintelligence.citeline.com/investigators/results"
@@ -32,7 +32,19 @@ def header_map(headers: list[Any]) -> dict[str, int]:
     return {clean_cell(value).casefold(): index for index, value in enumerate(headers)}
 
 
-def read_early_report_names(path: Path) -> list[SearchName]:
+def add_search_name(value: str, counts: Counter[str], order: list[str], row_count: int = 1) -> None:
+    if not value:
+        return
+    if value not in counts:
+        order.append(value)
+    counts[value] += row_count
+
+
+def read_early_report_names(
+    path: Path,
+    alias_file: Path | None = citeline_aliases.DEFAULT_ALIAS_FILE,
+    use_aliases: bool = True,
+) -> list[SearchName]:
     """Return unique first-author display names in workbook order."""
 
     try:
@@ -48,20 +60,20 @@ def read_early_report_names(path: Path) -> list[SearchName]:
     except StopIteration:
         return []
     columns = header_map(headers)
-    if "first_author" not in columns:
-        raise ValueError(f"{path} must contain a first_author column")
+    search_column = columns.get("paste_into_citeline")
+    if search_column is None:
+        raise ValueError(f"{path} must contain a paste_into_citeline column")
 
+    aliases = citeline_aliases.load_aliases(alias_file, use_aliases)
     counts: Counter[str] = Counter()
     order: list[str] = []
     for row in rows:
-        value = matcher.citeline_name_variant(
-            clean_cell(row[columns["first_author"]] if columns["first_author"] < len(row) else "")
-        )
+        value = clean_cell(row[search_column] if search_column < len(row) else "")
         if not value:
             continue
-        if value not in counts:
-            order.append(value)
-        counts[value] += 1
+        add_search_name(value, counts, order)
+        for canonical_name in citeline_aliases.canonical_names_for(value, aliases):
+            add_search_name(canonical_name, counts, order)
     return [SearchName(name=value, row_count=counts[value]) for value in order]
 
 
@@ -168,6 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--early-report", type=Path, required=True, help="Early-author workbook")
     parser.add_argument("--profile-dir", type=Path, default=Path("data/citeline/playwright_profile"))
     parser.add_argument("--names-out", type=Path, help="Optional TSV of Citeline search names")
+    parser.add_argument(
+        "--alias-file",
+        type=Path,
+        default=citeline_aliases.DEFAULT_ALIAS_FILE,
+        help="TSV with meeting_name and citeline_name columns",
+    )
+    parser.add_argument("--no-aliases", action="store_true", help="Do not add curated Citeline name aliases")
     parser.add_argument("--dry-run", action="store_true", help="Write/print names only; do not open Citeline")
     parser.add_argument("--start-url", default=DEFAULT_START_URL, help="Initial Citeline URL; use '' to open blank")
     parser.add_argument("--max-names", type=int, help="Limit names for a smoke test")
@@ -189,7 +208,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        names = read_early_report_names(args.early_report)
+        names = read_early_report_names(args.early_report, args.alias_file, not args.no_aliases)
         if args.max_names is not None:
             names = names[: args.max_names]
         if args.names_out:

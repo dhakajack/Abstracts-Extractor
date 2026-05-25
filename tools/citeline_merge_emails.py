@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import investigator_matcher as matcher
+import excel_formatting
+import citeline_aliases
 
 
 OUTPUT_COLUMNS = [
@@ -56,7 +58,52 @@ def compound_last_name_prefix_key(first: str, last: str) -> str:
     return citeline_compact_key(" ".join((first_tokens[0], last_tokens[0])))
 
 
-def context_required_record(record: matcher.SourceInvestigator) -> matcher.SourceInvestigator:
+def compound_last_name_suffix_key(first: str, last: str) -> str:
+    first_tokens = matcher.normalize_person_name(first).split()
+    last_tokens = matcher.normalize_person_name(last).split()
+    if not first_tokens or len(last_tokens) < 2:
+        return ""
+    return matcher.compact_key(" ".join((first_tokens[0], last_tokens[-1])))
+
+
+def initial_name_context_keys(first: str, last: str, display: str) -> set[str]:
+    first_tokens = matcher.normalize_person_name(first).split()
+    last_tokens = matcher.normalize_person_name(last).split()
+    display_tokens = matcher.normalize_person_name(display).split()
+    if not first_tokens or not last_tokens or not first_tokens[0]:
+        return set()
+
+    first_initial = first_tokens[0][0]
+    keys = {matcher.compact_key(" ".join((first_initial, *last_tokens)))}
+    if len(last_tokens) > 1:
+        keys.add(matcher.compact_key(" ".join((first_initial, last_tokens[0]))))
+
+    middle_tokens: list[str] = []
+    if display_tokens and display_tokens[0] == first_tokens[0]:
+        last_start = len(display_tokens) - len(last_tokens)
+        if last_start > 1 and display_tokens[last_start:] == last_tokens:
+            middle_tokens = display_tokens[1:last_start]
+    middle_initials = [token[0] for token in middle_tokens if token]
+    if middle_initials:
+        keys.add(matcher.compact_key(" ".join((first_initial, *middle_initials, last_tokens[-1]))))
+        keys.add(matcher.compact_key(" ".join((first_initial, *middle_initials, *last_tokens))))
+
+    keys.discard("")
+    return keys
+
+
+def shortened_given_name_context_key(first: str, last: str) -> str:
+    first_tokens = matcher.normalize_person_name(first).split()
+    last_tokens = matcher.normalize_person_name(last).split()
+    if len(first_tokens) < 2 or not last_tokens:
+        return ""
+    return matcher.compact_key(" ".join((first_tokens[0], *last_tokens)))
+
+
+def context_required_record(
+    record: matcher.SourceInvestigator,
+    reason: str = "compound_last_name_prefix",
+) -> matcher.SourceInvestigator:
     return matcher.SourceInvestigator(
         source_name=record.source_name,
         email=record.email,
@@ -67,7 +114,7 @@ def context_required_record(record: matcher.SourceInvestigator) -> matcher.Sourc
         metadata={
             **record.metadata,
             "name_key_requires_context": True,
-            "name_key_reason": "compound_last_name_prefix",
+            "name_key_reason": reason,
         },
     )
 
@@ -197,6 +244,14 @@ def load_citeline_records(path: Path) -> tuple[dict[str, list[matcher.SourceInve
         weak_key = compound_last_name_prefix_key(first, last)
         if weak_key and weak_key not in keys:
             by_key.setdefault(weak_key, []).append(context_required_record(record))
+        weak_key = compound_last_name_suffix_key(first, last)
+        if weak_key and weak_key not in keys:
+            by_key.setdefault(weak_key, []).append(context_required_record(record, "compound_last_name_suffix"))
+        for weak_key in sorted(initial_name_context_keys(first, last, display) - keys):
+            by_key.setdefault(weak_key, []).append(context_required_record(record, "initial_name_variant"))
+        weak_key = shortened_given_name_context_key(first, last)
+        if weak_key and weak_key not in keys:
+            by_key.setdefault(weak_key, []).append(context_required_record(record, "shortened_given_name"))
     return by_key, tuple(warnings)
 
 
@@ -227,21 +282,94 @@ def selected_location(record: matcher.SourceInvestigator | None) -> str:
     return ", ".join(part for part in (record.city, record.subdivision, record.country) if clean_cell(part))
 
 
-def query_from_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matcher.QueryInvestigator:
-    def value(column: str) -> str:
-        index = columns.get(column)
-        return clean_cell(sheet.cell(row=row_number, column=index).value) if index else ""
+def cell_value(sheet: Any, row_number: int, columns: dict[str, int], column: str) -> str:
+    index = columns.get(column)
+    return clean_cell(sheet.cell(row=row_number, column=index).value) if index else ""
 
-    country = value("firstauthorcountry")
-    affiliation = value("firstauthoraffiliation")
-    location = value("firstauthorlocation")
+
+def query_from_row(sheet: Any, row_number: int, columns: dict[str, int]) -> matcher.QueryInvestigator:
+    country = cell_value(sheet, row_number, columns, "firstauthorcountry")
+    affiliation = cell_value(sheet, row_number, columns, "firstauthoraffiliation")
+    location = cell_value(sheet, row_number, columns, "firstauthorlocation")
     return matcher.QueryInvestigator(
-        name=matcher.citeline_name_variant(value("firstauthor")),
+        name=matcher.citeline_name_variant(cell_value(sheet, row_number, columns, "firstauthor")),
         country=country,
         affiliation=affiliation,
         location=location,
         subdivision=matcher.infer_subdivision(location or affiliation, country),
     )
+
+
+def alias_names_from_row(
+    sheet: Any,
+    row_number: int,
+    columns: dict[str, int],
+    aliases: dict[str, tuple[str, ...]],
+) -> tuple[str, ...]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for column in ("firstauthor", "pasteintociteline"):
+        for name in citeline_aliases.canonical_names_for(cell_value(sheet, row_number, columns, column), aliases):
+            key = matcher.compact_key(name)
+            if key and key not in seen:
+                seen.add(key)
+                names.append(name)
+    return tuple(names)
+
+
+def context_required_candidates_for_alias(
+    records_by_name: dict[str, list[matcher.SourceInvestigator]],
+    alias_name: str,
+) -> dict[str, list[matcher.SourceInvestigator]]:
+    query_name = matcher.citeline_name_variant(alias_name)
+    key = matcher.compact_key(query_name)
+    return {
+        key: [
+            context_required_record(record, "curated_name_alias")
+            for record in records_by_name.get(key, [])
+        ]
+    }
+
+
+def alias_decision(
+    query: matcher.QueryInvestigator,
+    alias_name: str,
+    records_by_name: dict[str, list[matcher.SourceInvestigator]],
+    source_warnings: tuple[str, ...],
+) -> matcher.MatchDecision:
+    alias_query = matcher.QueryInvestigator(
+        name=matcher.citeline_name_variant(alias_name),
+        country=query.country,
+        affiliation=query.affiliation,
+        location=query.location,
+        subdivision=query.subdivision,
+    )
+    decision = matcher.match_investigator(
+        alias_query,
+        context_required_candidates_for_alias(records_by_name, alias_name),
+        source_warnings,
+    )
+    reason = decision.reason
+    if decision.candidates:
+        reason = f"curated_name_alias:{reason}"
+    return matcher.MatchDecision(decision.status, decision.selected, decision.candidates, reason, decision.warnings)
+
+
+def choose_decision(
+    primary: matcher.MatchDecision,
+    aliases: Iterable[matcher.MatchDecision],
+) -> matcher.MatchDecision:
+    if primary.status == "matched_email":
+        return primary
+    best = primary
+    for decision in aliases:
+        if decision.status == "matched_email":
+            return decision
+        if best.status == "no_match" and decision.candidates:
+            best = decision
+        elif best.status not in {"matched_no_email", "matched_email"} and decision.status == "matched_no_email":
+            best = decision
+    return best
 
 
 def ensure_customization_column(sheet: Any) -> None:
@@ -258,7 +386,13 @@ def ensure_customization_column(sheet: Any) -> None:
     cell.font = Font(bold=True)
 
 
-def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
+def merge_emails(
+    early_report: Path,
+    citeline_export: Path,
+    out: Path,
+    alias_file: Path | None = citeline_aliases.DEFAULT_ALIAS_FILE,
+    use_aliases: bool = True,
+) -> int:
     try:
         from openpyxl import load_workbook
         from openpyxl.styles import Font
@@ -266,6 +400,7 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
         raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
 
     citeline_records, source_warnings = load_citeline_records(citeline_export)
+    aliases = citeline_aliases.load_aliases(alias_file, use_aliases)
     workbook = load_workbook(early_report)
     sheet = workbook.active
     ensure_customization_column(sheet)
@@ -282,7 +417,12 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
     matched_email_count = 0
     for row_number in range(2, sheet.max_row + 1):
         query = query_from_row(sheet, row_number, columns)
-        decision = matcher.match_investigator(query, citeline_records, source_warnings)
+        primary_decision = matcher.match_investigator(query, citeline_records, source_warnings)
+        alias_decisions = (
+            alias_decision(query, name, citeline_records, source_warnings)
+            for name in alias_names_from_row(sheet, row_number, columns, aliases)
+        )
+        decision = choose_decision(primary_decision, alias_decisions)
         selected = decision.selected
         if decision.status == "matched_email":
             matched_email_count += 1
@@ -308,6 +448,8 @@ def merge_emails(early_report: Path, citeline_export: Path, out: Path) -> int:
             target.alignment = alignment
 
     sheet.auto_filter.ref = sheet.dimensions
+    excel_formatting.collapse_columns_after_header(sheet, "title")
+    excel_formatting.set_standard_row_heights(sheet)
     out.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out)
     return matched_email_count
@@ -318,6 +460,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--early-report", type=Path, required=True, help="Early-author workbook")
     parser.add_argument("--citeline-export", type=Path, required=True, help="Citeline investigator export workbook")
     parser.add_argument("--out", type=Path, required=True, help="Output enriched workbook")
+    parser.add_argument(
+        "--alias-file",
+        type=Path,
+        default=citeline_aliases.DEFAULT_ALIAS_FILE,
+        help="TSV with meeting_name and citeline_name columns",
+    )
+    parser.add_argument("--no-aliases", action="store_true", help="Do not use curated Citeline name aliases")
     return parser
 
 
@@ -325,7 +474,7 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        count = merge_emails(args.early_report, args.citeline_export, args.out)
+        count = merge_emails(args.early_report, args.citeline_export, args.out, args.alias_file, not args.no_aliases)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

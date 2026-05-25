@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import investigator_matcher as matcher
+import excel_formatting
 
 
 DEFAULT_START_URL = "https://myconnection.asco.org/members"
@@ -516,16 +517,18 @@ def merge_asco_member_results(
             target.alignment = alignment
 
     sheet.auto_filter.ref = sheet.dimensions
-    diagnostic_start = ALL_EMAIL_COLUMN_INDEX + 1
-    diagnostic_end = sheet.max_column
-    if diagnostic_start <= diagnostic_end:
-        start_letter = get_column_letter(diagnostic_start)
-        end_letter = get_column_letter(diagnostic_end)
-        collapsed_letter = get_column_letter(diagnostic_end + 1)
-        sheet.column_dimensions.group(start_letter, end_letter, outline_level=1, hidden=True)
-        sheet.column_dimensions[collapsed_letter].collapsed = True
-        sheet.sheet_properties.outlinePr.summaryRight = True
-    make_columns_visible(sheet, 1, ALL_EMAIL_COLUMN_INDEX, get_column_letter)
+    if not excel_formatting.collapse_columns_after_header(sheet, "title"):
+        diagnostic_start = ALL_EMAIL_COLUMN_INDEX + 1
+        diagnostic_end = sheet.max_column
+        if diagnostic_start <= diagnostic_end:
+            start_letter = get_column_letter(diagnostic_start)
+            end_letter = get_column_letter(diagnostic_end)
+            collapsed_letter = get_column_letter(diagnostic_end + 1)
+            sheet.column_dimensions.group(start_letter, end_letter, outline_level=1, hidden=True)
+            sheet.column_dimensions[collapsed_letter].collapsed = True
+            sheet.sheet_properties.outlinePr.summaryRight = True
+        make_columns_visible(sheet, 1, ALL_EMAIL_COLUMN_INDEX, get_column_letter)
+    excel_formatting.set_standard_row_heights(sheet)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out_path)
     return matched_count

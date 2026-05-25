@@ -34,6 +34,7 @@ Core downstream tools:
 Source-specific tools:
 
 - `tools/asco_collect.py`: ASCO-family GraphQL collector.
+- `tools/abstractsonline_collect.py`: AbstractsOnline PP8/OE3 collector, first used for AACR.
 - `tools/esmo_collect.py`: cslide collector for ESMO-family meetings.
 - `tools/asco_member_lookup.py`: optional ASCO myConnection email enrichment adapter.
 
@@ -55,9 +56,16 @@ Collectors should write JSONL records with:
 - `abstract`
 - `source_metadata`: source-specific details that downstream tools should not depend on
 
+`source_metadata` is for collector provenance, raw source identifiers, and
+source-only details. Meeting-neutral downstream tools should not read it. If a
+downstream step needs a value from `source_metadata`, either promote that
+concept into the normalized record shape or keep the behavior in a
+source-specific adapter.
+
 ASCO records use ASCO `contentId` as `record_id`. ESMO-family records use the
 configured prefix plus cslide card ID, for example `ESMO2025-550` or
-`TAT2025-550`.
+`TAT2025-550`. AbstractsOnline records use the configured prefix plus
+presentation ID, for example `AACR2026-9771`.
 
 Validate collector output before running downstream reports:
 
@@ -154,6 +162,40 @@ ESMO-family meeting example using TAT 2025:
 Unnumbered session/programme items are skipped by default. Add
 `--include-unnumbered` only when schedule records are wanted.
 
+### AbstractsOnline Meetings
+
+The AbstractsOnline collector uses the JSON API behind PP8 online itinerary
+planners. AACR is the first supported use case, but the collector is keyed by
+AbstractsOnline meeting ID so it can be reused for other meetings on the same
+platform when their planner is public.
+
+Find the meeting ID from the planner URL. For example, in
+`https://www.abstractsonline.com/pp8/#!/21436`, the meeting ID is `21436`.
+A quick manual check is to open the matching meeting metadata endpoint,
+`https://www.abstractsonline.com/oe3/Program/21436/Meeting`; a valid public
+planner ID should return meeting metadata. The collector also checks that the
+planner module is active before it starts collecting records.
+
+AACR 2026 sample:
+
+```bash
+.venv/bin/python tools/abstractsonline_collect.py \
+  --meeting-id 21436 \
+  --year 2026 \
+  --meeting-name "AACR Annual Meeting" \
+  --source aacr \
+  --record-prefix AACR2026 \
+  --limit 200 \
+  --out data/aacr_2026_sample200.jsonl \
+  --cache-dir data/raw/abstractsonline/aacr2026 \
+  --delay 1 \
+  --jitter 0.5
+```
+
+Author names are preserved as displayed. When AbstractsOnline author blocks
+list multiple affiliation markers for an author, the collector uses the first
+affiliation and keeps the raw markers in `source_metadata`.
+
 ## Drug Vocabulary And Title Reports
 
 Build a cancer-focused ChEMBL vocabulary:
@@ -236,6 +278,13 @@ to paste names into a textd area. In the same window, select "Contains"
 for name matching. When the investigator list is populated, export it with 
 all columns.
 
+Curated Citeline name aliases live in `resources/citeline_name_aliases.tsv`.
+Use this file only for known exceptions where a meeting author name and a
+Citeline canonical name are confirmed to refer to the same person, such as a
+nickname or middle-name preference. The query builder adds canonical alias names
+to the Citeline search list by default. Disable this for troubleshooting with
+`--no-aliases`, or provide another TSV with `--alias-file`.
+
 After exporting investigator results from Citeline, merge email matches:
 
 ```bash
@@ -247,6 +296,7 @@ After exporting investigator results from Citeline, merge email matches:
 
 The merge uses exact normalized name matching first, then conservative
 country/subdivision/institution context to resolve high-confidence duplicates.
+Curated alias matches use the same context gates and do not match on name alone.
 Ambiguous rows remain unresolved with audit columns for review.
 
 ### ASCO Member Lookup

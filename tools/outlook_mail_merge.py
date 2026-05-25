@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
+import excel_formatting
+
 
 DEFAULT_EMAIL_COLUMN = "all_email_addresses"
 TRACKING_COLUMNS = [
@@ -661,6 +663,7 @@ def draft_messages(
             )
 
     sheet.auto_filter.ref = sheet.dimensions
+    excel_formatting.set_standard_row_heights(sheet)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out_path)
     return created
@@ -725,6 +728,7 @@ def send_drafts(
                 print(f"  error row {row_number} to {recipient or '(unknown recipient)'}: {message}", file=progress_stream)
 
     sheet.auto_filter.ref = sheet.dimensions
+    excel_formatting.set_standard_row_heights(sheet)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(out_path)
     return SendResult(sent=sent, errors=errors, out_path=out_path)

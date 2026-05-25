@@ -160,7 +160,7 @@ class AscoMemberLookupTest(unittest.TestCase):
         self.assertEqual(row[headers.index("asco_member_profile_url")], "https://myconnection.asco.org/profile?UserKey=abc")
         self.assertEqual(row[headers.index("all_email_addresses")], "alice@example.test; old@example.test")
 
-    def test_merge_places_all_emails_after_column_j_and_collapses_remainder(self):
+    def test_merge_keeps_title_as_last_visible_column_and_collapses_remainder(self):
         from openpyxl import load_workbook
         from openpyxl.utils import get_column_letter
 
@@ -227,12 +227,13 @@ class AscoMemberLookupTest(unittest.TestCase):
 
         self.assertEqual(headers[10], "all_email_addresses")
         self.assertEqual(sheet.cell(row=2, column=11).value, "alice@example.test; old@example.test")
-        for index in range(1, 12):
+        title_column = headers.index("title") + 1
+        for index in range(1, title_column + 1):
             column = sheet.column_dimensions[get_column_letter(index)]
             self.assertFalse(column.hidden)
             self.assertEqual(column.outlineLevel, 0)
 
-        diagnostic_start = 12
+        diagnostic_start = title_column + 1
         diagnostic_end = len(headers)
         diagnostic_group = sheet.column_dimensions[get_column_letter(diagnostic_start)]
         self.assertEqual(diagnostic_group.min, diagnostic_start)
@@ -240,6 +241,8 @@ class AscoMemberLookupTest(unittest.TestCase):
         self.assertTrue(diagnostic_group.hidden)
         self.assertEqual(diagnostic_group.outlineLevel, 1)
         self.assertTrue(sheet.column_dimensions[get_column_letter(diagnostic_end + 1)].collapsed)
+        self.assertEqual(sheet.row_dimensions[1].height, 15)
+        self.assertEqual(sheet.row_dimensions[2].height, 15)
 
     def test_combined_email_deduplicates_case_insensitively(self):
         self.assertEqual(
