@@ -162,6 +162,11 @@ ESMO-family meeting example using TAT 2025:
 Unnumbered session/programme items are skipped by default. Add
 `--include-unnumbered` only when schedule records are wanted.
 
+ESMO membership/directory pages investigated so far do not expose recipient
+email addresses client-side; visible directory messaging appears to be handled
+server-side. For now, ESMO-family outreach should use Citeline enrichment rather
+than a membership-directory email lookup adapter.
+
 ### AbstractsOnline Meetings
 
 The AbstractsOnline collector uses the JSON API behind PP8 online itinerary
@@ -195,6 +200,11 @@ AACR 2026 sample:
 Author names are preserved as displayed. When AbstractsOnline author blocks
 list multiple affiliation markers for an author, the collector uses the first
 affiliation and keeps the raw markers in `source_metadata`.
+
+AACR membership/directory resources have not provided displayed recipient email
+addresses suitable for automated enrichment. Treat Citeline as the email source
+for AACR/AbstractsOnline workflows unless a future source-specific adapter is
+added.
 
 ## Drug Vocabulary And Title Reports
 
@@ -271,12 +281,19 @@ Build a search-name list or run the supervised Citeline browser helper:
   --dry-run
 ```
 
-The citeline investigator search should filter on topic area = Oncology. 
+The Citeline investigator search should filter on topic area = Oncology.
 If searching manually, use the Investigator All Names option and hit the
 upload symbol. A file can be uploaded, but is usually more convenient just
-to paste names into a textd area. In the same window, select "Contains" 
-for name matching. When the investigator list is populated, export it with 
+to paste names into a text area. In the same window, select "Contains"
+for name matching. When the investigator list is populated, export it with
 all columns.
+
+Citeline search and export names are not fully consistent with meeting author
+strings. The early-author workbook includes a `paste_into_citeline` helper
+column that keeps surname punctuation such as apostrophes and hyphens, removes
+most accent marks, preserves German umlauts, removes periods from initials, and
+uses `Last, First M` style because that has produced more specific Citeline
+searches than first-name-first initials.
 
 Curated Citeline name aliases live in `resources/citeline_name_aliases.tsv`.
 Use this file only for known exceptions where a meeting author name and a
@@ -296,7 +313,11 @@ After exporting investigator results from Citeline, merge email matches:
 
 The merge uses exact normalized name matching first, then conservative
 country/subdivision/institution context to resolve high-confidence duplicates.
-Curated alias matches use the same context gates and do not match on name alone.
+It also indexes several context-required weak name variants to handle common
+Citeline/meeting differences: initials versus full names, full middle names
+versus initials, compound surnames where Citeline includes an extra leading or
+trailing surname token, and curated nickname or middle-name aliases. These weak
+matches never select on name alone; they must pass the same context gates.
 Ambiguous rows remain unresolved with audit columns for review.
 
 ### ASCO Member Lookup
