@@ -1,3 +1,5 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -118,6 +120,75 @@ class AscoCollectTest(unittest.TestCase):
         self.assertEqual(record["source_metadata"]["speakers"][0]["location"], "London, United Kingdom")
         self.assertEqual(record["source_metadata"]["speakers"][0]["city"], "London")
         self.assertEqual(record["source_metadata"]["speakers"][0]["country"], "United Kingdom")
+
+    def test_elasticsearch_timeout_graphql_error_is_retryable(self):
+        response = {
+            "errors": [
+                {
+                    "errorType": "Elasticsearch:ExecutionTimeoutException",
+                    "message": "Execution timeout: null",
+                }
+            ]
+        }
+
+        self.assertTrue(asco_collect.is_retryable_graphql_error_response(response))
+        self.assertIn("Execution timeout", asco_collect.graphql_error_summary(response))
+
+    def test_non_retryable_graphql_error_is_not_retryable(self):
+        response = {
+            "errors": [
+                {
+                    "errorType": "ValidationError",
+                    "message": "Cannot query field.",
+                }
+            ]
+        }
+
+        self.assertFalse(asco_collect.is_retryable_graphql_error_response(response))
+
+    def test_graphql_client_ignores_cached_error_response(self):
+        variables = {"page": 16}
+        success_response = {"data": {"search": {"status": "SUCCESS", "result": {"groups": {"total": 0, "hits": []}}}}}
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def read(self):
+                return json.dumps(success_response).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = Path(directory)
+            cache_path = cache_dir / f"search_{asco_collect.stable_hash(variables)}.json"
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "errors": [
+                            {
+                                "errorType": "Elasticsearch:ExecutionTimeoutException",
+                                "message": "Execution timeout: null",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            calls = []
+            original_urlopen = asco_collect.urllib.request.urlopen
+            try:
+                asco_collect.urllib.request.urlopen = lambda request, timeout: calls.append(request) or FakeResponse()
+                client = asco_collect.GraphQLClient(cache_dir=cache_dir, delay=0, jitter=0, retries=0)
+
+                self.assertEqual(client.execute("search", "query Test {}", variables), success_response)
+            finally:
+                asco_collect.urllib.request.urlopen = original_urlopen
+
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

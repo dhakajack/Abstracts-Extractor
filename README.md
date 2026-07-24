@@ -23,6 +23,7 @@ adapters. The downstream analysis and outreach tools operate on normalized
 Core downstream tools:
 
 - `tools/meeting_records.py`: normalized record reader.
+- `tools/meeting_spreadsheet_export.py`: meeting-goer search workbook export.
 - `tools/title_drug_report.py`: deterministic title drug report.
 - `tools/title_llm_drug_discovery.py`: LLM-assisted title drug discovery and title annotations.
 - `tools/early_author_report.py`: early-development first-author outreach workbook.
@@ -73,6 +74,23 @@ Validate collector output before running downstream reports:
 ```bash
 .venv/bin/python tools/meeting_records.py validate data/meeting_records.jsonl
 ```
+
+## Meeting Search Workbook
+
+Export any normalized collector JSONL file to a one-sheet Excel workbook for
+meeting-goer searching:
+
+```bash
+.venv/bin/python tools/meeting_spreadsheet_export.py \
+  --input data/asco_2026_annual.jsonl \
+  --out data/asco_2026_annual_meeting_search.xlsx
+```
+
+The workbook keeps one row per abstract or presentation. Search-friendly
+columns such as title, session, abstract text, first author, all authors,
+tracks, presentation type, poster board number, funding, and trial registry
+number appear first. Complete nested collector data is preserved at the right
+as JSON columns for authors, meeting, session, abstract, and source metadata.
 
 ## Setup
 
@@ -297,6 +315,11 @@ abstract number, and title. Diagnostic columns such as `record_id`,
 `source_url`, ChEMBL IDs, match reasons, and all detected drugs are grouped to
 the right.
 
+Runtime rule of thumb from ASCO combined-run benchmarks: budget about
+5 seconds per 100 input meeting records for `early_author_report.py`. In that
+benchmark, elapsed time scaled roughly linearly, max RSS and minor page faults
+per row declined slightly at larger sizes, and no major page faults were seen.
+
 ## Email Enrichment
 
 Before email enrichment, filter the early-author workbook to the countries and
@@ -334,6 +357,19 @@ Citeline canonical name are confirmed to refer to the same person, such as a
 nickname or middle-name preference. The query builder adds canonical alias names
 to the Citeline search list by default. Disable this for troubleshooting with
 `--no-aliases`, or provide another TSV with `--alias-file`.
+
+Citeline manual name batches may need to be exported in chunks. Combine those
+same-schema workbooks before merging emails:
+
+```bash
+.venv/bin/python tools/combine_excel_workbooks.py \
+  "data/citeline/AACR_*.xlsx" \
+  --out data/citeline/aacr_combined.xlsx
+```
+
+The combiner checks that the header row matches in every input workbook, keeps
+the first header row only, and appends subsequent data rows. Glob patterns work
+quoted as above or unquoted if your shell expands them.
 
 After exporting investigator results from Citeline, merge email matches:
 

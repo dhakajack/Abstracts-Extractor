@@ -116,6 +116,7 @@ class EarlyAuthorReportTest(unittest.TestCase):
                 "abstract_number": "1001",
                 "title": "Phase 1 study of DrugA in NSCLC.",
                 "first_author": "First Author",
+                "llm_reason": "Title explicitly names BCG\x00 therapy.",
             }
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -128,6 +129,8 @@ class EarlyAuthorReportTest(unittest.TestCase):
 
         headers = [cell.value for cell in sheet[1]]
         self.assertEqual(headers, early.REPORT_COLUMNS)
+        llm_reason_col = headers.index("llm_reason") + 1
+        self.assertEqual(sheet.cell(row=2, column=llm_reason_col).value, "Title explicitly names BCG therapy.")
         from openpyxl.utils import get_column_letter
 
         for index in range(1, len(early.OUTREACH_COLUMNS) + 1):
@@ -291,6 +294,52 @@ class EarlyAuthorReportTest(unittest.TestCase):
         self.assertEqual(mentions["p1"][0].drug_name, "ABC-123")
         self.assertEqual(mentions["p1"][0].synonyms, ("ALT-1",))
         self.assertEqual(mentions["p1"][0].drug_type, "NA")
+
+    def test_llm_only_loading_sanitizes_excel_illegal_text_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "llm.sqlite"
+            with sqlite3.connect(db_path) as connection:
+                connection.executescript(
+                    """
+                    CREATE TABLE drug_mentions (
+                        run_id INTEGER,
+                        record_id TEXT,
+                        span_text TEXT,
+                        normalized_name TEXT,
+                        confidence TEXT,
+                        reason TEXT,
+                        is_therapeutic_agent INTEGER,
+                        chembl_matched INTEGER,
+                        match_category TEXT,
+                        synonyms_json TEXT
+                    );
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO drug_mentions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        2,
+                        "p\x001",
+                        "XYZ-001",
+                        "XYZ-001",
+                        "hi\x00gh",
+                        "Title explicitly names BCG\x00 therapy.",
+                        1,
+                        0,
+                        "llm_only",
+                        '["ALT\\u0000XYZ"]',
+                    ),
+                )
+
+            mentions = early.load_llm_only_mentions(db_path, 2)
+
+        self.assertEqual(list(mentions), ["p1"])
+        self.assertEqual(mentions["p1"][0].record_id, "p1")
+        self.assertEqual(mentions["p1"][0].confidence, "high")
+        self.assertEqual(mentions["p1"][0].reason, "Title explicitly names BCG therapy.")
+        self.assertEqual(mentions["p1"][0].synonyms, ("ALTXYZ",))
 
     def test_llm_context_loaders_read_drug_types_and_target_cancers(self):
         with tempfile.TemporaryDirectory() as directory:

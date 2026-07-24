@@ -9,6 +9,7 @@ SOURCE_METADATA_ALLOWED = {
     "ash_collect.py",
     "asco_collect.py",
     "esmo_collect.py",
+    "meeting_spreadsheet_export.py",
     "meeting_records.py",
 }
 

@@ -46,6 +46,10 @@ COUNTRY_ALIASES = {
     "u.s.": ("United States", "USA", "US"),
     "u.s.a.": ("United States", "USA", "US"),
 }
+RETRYABLE_GRAPHQL_ERROR_TYPES = {
+    "Elasticsearch:ExecutionTimeoutException",
+}
+RETRYABLE_GRAPHQL_ERROR_RE = re.compile(r"\b(timeout|timed out|temporarily unavailable)\b", re.IGNORECASE)
 
 SEARCH_QUERY = """
 query SearchAscoAbstracts(
@@ -254,7 +258,10 @@ class GraphQLClient:
     def execute(self, operation: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         cache_path = self.cache_dir / f"{operation}_{stable_hash(variables)}.json"
         if cache_path.exists() and not self.refresh_cache:
-            return json.loads(cache_path.read_text(encoding="utf-8"))
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if not graphql_errors(cached):
+                return cached
+            print(f"Ignoring cached ASCO GraphQL error response: {cache_path}", file=sys.stderr)
 
         payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
         request = urllib.request.Request(
@@ -271,6 +278,15 @@ class GraphQLClient:
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
                     data = json.loads(response.read().decode("utf-8"))
+                if graphql_errors(data):
+                    if is_retryable_graphql_error_response(data) and attempt < self.retries:
+                        print(
+                            f"ASCO GraphQL transient error; retrying attempt {attempt + 1}/{self.retries}: "
+                            f"{graphql_error_summary(data)}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    return data
                 break
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")
@@ -282,9 +298,41 @@ class GraphQLClient:
                     raise RuntimeError(f"ASCO GraphQL network error: {exc}") from exc
                 print(f"ASCO network error; retrying attempt {attempt + 1}/{self.retries}: {exc}", file=sys.stderr)
 
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        if not graphql_errors(data):
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         return data
+
+
+def graphql_errors(data: dict[str, Any]) -> list[dict[str, Any]]:
+    errors = data.get("errors") or []
+    if not isinstance(errors, list):
+        return []
+    return [error for error in errors if isinstance(error, dict)]
+
+
+def is_retryable_graphql_error_response(data: dict[str, Any]) -> bool:
+    return any(is_retryable_graphql_error(error) for error in graphql_errors(data))
+
+
+def is_retryable_graphql_error(error: dict[str, Any]) -> bool:
+    error_type = clean_text(error.get("errorType"))
+    message = clean_text(error.get("message"))
+    return error_type in RETRYABLE_GRAPHQL_ERROR_TYPES or bool(RETRYABLE_GRAPHQL_ERROR_RE.search(message))
+
+
+def graphql_error_summary(data: dict[str, Any]) -> str:
+    pieces: list[str] = []
+    for error in graphql_errors(data):
+        error_type = clean_text(error.get("errorType"))
+        message = clean_text(error.get("message"))
+        if error_type and message:
+            pieces.append(f"{error_type}: {message}")
+        elif message:
+            pieces.append(message)
+        elif error_type:
+            pieces.append(error_type)
+    return "; ".join(pieces) or "unknown GraphQL error"
 
 
 def polite_sleep(delay: float, jitter: float) -> None:

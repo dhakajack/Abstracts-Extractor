@@ -406,13 +406,14 @@ def load_llm_only_mentions(
             name = title_report.clean_cell(row["normalized_name"])
             if not is_reportable_llm_only_drug(name, blocked_drug_keys):
                 continue
-            mentions.setdefault(str(row["record_id"] or ""), []).append(
+            record_id = title_report.clean_cell(row["record_id"])
+            mentions.setdefault(record_id, []).append(
                 LlmOnlyMention(
-                    record_id=str(row["record_id"] or ""),
+                    record_id=record_id,
                     drug_name=name,
                     synonyms=parse_synonyms_json(row["synonyms_json"]),
-                    confidence=row["confidence"] or "",
-                    reason=row["reason"] or "",
+                    confidence=title_report.clean_cell(row["confidence"]),
+                    reason=title_report.clean_cell(row["reason"]),
                     drug_type=llm_report.clean_optional_label(row["drug_type"]),
                 )
             )
@@ -838,7 +839,7 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     for cell in sheet[1]:
         cell.font = Font(bold=True)
     for row in rows:
-        sheet.append([row[column] for column in REPORT_COLUMNS])
+        sheet.append([excel_safe_value(row[column]) for column in REPORT_COLUMNS])
 
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
@@ -896,6 +897,14 @@ def write_xlsx(rows: list[dict[str, Any]], path: Path) -> None:
     excel_formatting.set_standard_row_heights(sheet)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
+
+
+def excel_safe_value(value: Any | None) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, (bool, int, float)):
+        return value
+    return title_report.clean_cell(value)
 
 
 def build_parser() -> argparse.ArgumentParser:
