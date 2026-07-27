@@ -19,3 +19,13 @@ of running and monitoring it automatically.
 It is fine to run quick local checks, focused tests, and short smoke commands
 when they materially verify a change. For longer jobs, provide the command plus
 the expected output path and any validation command to run afterward.
+
+## Browser Automation
+
+When using Playwright, Selenium, or any other browser automation, prefer direct
+DOM selectors before visual or coordinate-based approaches. Inspect page
+elements early and use stable selectors such as `data-testid`, semantic roles
+scoped to known containers, IDs/classes with clear meaning, labels, or element
+attributes. Use coordinate clicks, visual approximation, timing guesses, and
+screen-position heuristics only as fallback methods after selector-based
+approaches are unavailable or unreliable.

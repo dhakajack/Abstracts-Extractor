@@ -178,6 +178,44 @@ class CitelineWorkflowTest(unittest.TestCase):
         self.assertIn("search_name\tearly_report_row_count", text)
         self.assertIn("Alice Smith\t2", text)
 
+    def test_query_builder_splits_names_into_batches(self):
+        names = [query.SearchName(f"Name {index}", index) for index in range(1, 8)]
+
+        batches = query.split_batches(names, 3)
+
+        self.assertEqual([[item.name for item in batch] for batch in batches], [
+            ["Name 1", "Name 2", "Name 3"],
+            ["Name 4", "Name 5", "Name 6"],
+            ["Name 7"],
+        ])
+
+    def test_query_builder_selects_resumable_batch_window(self):
+        names = [query.SearchName(f"Name {index}", index) for index in range(1, 11)]
+
+        batches = query.selected_batches(names, batch_size=3, batch_start=2, batch_limit=2)
+
+        self.assertEqual([batch_number for batch_number, _ in batches], [2, 3])
+        self.assertEqual([[item.name for item in batch] for _, batch in batches], [
+            ["Name 4", "Name 5", "Name 6"],
+            ["Name 7", "Name 8", "Name 9"],
+        ])
+
+    def test_query_builder_writes_batch_name_tsvs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            names = [query.SearchName(f"Name {index}", index) for index in range(1, 5)]
+
+            count = query.write_batch_names_tsvs(names, 2, directory_path, "batch")
+
+            self.assertEqual(count, 2)
+            first = (directory_path / "batch_001.tsv").read_text(encoding="utf-8")
+            second = (directory_path / "batch_002.tsv").read_text(encoding="utf-8")
+
+        self.assertIn("Name 1\t1", first)
+        self.assertIn("Name 2\t2", first)
+        self.assertIn("Name 3\t3", second)
+        self.assertIn("Name 4\t4", second)
+
     def test_merge_emails_statuses_and_preserves_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             directory_path = Path(directory)

@@ -337,6 +337,72 @@ Build a search-name list or run the supervised Citeline browser helper:
   --dry-run
 ```
 
+To drive the Citeline query page with Playwright after reviewing the dry-run
+names, omit `--dry-run`. If Playwright's bundled Chromium is not installed but
+system Chrome is available, add `--browser-channel chrome`.
+
+If Citeline cannot handle the full name set at once, run the Playwright helper
+in batches. The helper keeps the existing login/query-builder flow, adds one
+batch of names, waits for the Citeline URL to stop changing and then for
+visible investigator-count text when possible, then pauses while you export all
+columns and clear the Investigator All Names set before the next batch:
+
+```bash
+.venv/bin/python tools/citeline_query_builder.py \
+  --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
+  --names-out data/combined/esmo_all_collected_citeline_names.tsv \
+  --batch-names-dir data/combined/esmo_all_collected_citeline_name_batches \
+  --batch-size 100 \
+  --export-prefix esmo_all_collected_citeline_batch \
+  --download-dir data/citeline/esmo_all_collected_downloads \
+  --browser-channel chrome
+```
+
+For a smoke test or resume, add `--batch-limit 1` or `--batch-start N`.
+Before continuing to the next batch, remove the Investigator All Names set and
+keep the Oncology filter in place. The query side panel may be open or closed;
+if Citeline blocks the Investigator All Names click, the helper pauses for a
+manual panel adjustment and retries.
+Citeline sometimes rejects the first name-entry attempt after a batch
+transition and then works moments later; the helper now retries name entry
+automatically before asking for manual intervention.
+For a more unattended run, the helper can also use best-effort UI automation to
+export all columns and clear the Investigator All Names set between batches.
+Use a deliberately long fixed wait if Citeline needs time to append results:
+
+```bash
+.venv/bin/python tools/citeline_query_builder.py \
+  --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
+  --batch-size 100 \
+  --post-entry-wait-seconds 240 \
+  --auto-export \
+  --auto-clear-name-set \
+  --post-export-wait-seconds 30 \
+  --export-prefix esmo_all_collected_citeline_batch \
+  --download-dir data/citeline/esmo_all_collected_downloads \
+  --browser-channel chrome \
+  --skip-oncology-filter \
+  --no-wait-for-results
+```
+
+This mode still falls back to prompts if Citeline blocks the Export, Continue,
+or clear-set click.
+The clear-set fallback targets the set-level X at the far right of the
+Investigator All Names group, not the small X on an individual investigator
+chip. Citeline currently marks that control as
+`button.group-remove[title="Remove group"]`.
+The helper copies Playwright download events into `--download-dir` before the
+browser context closes, which avoids losing files that Chrome shows in the
+download bubble but stores in a temporary Playwright location.
+The helper pauses after Oncology filter setup so you can verify that only
+Oncology is selected; for resume runs where the filter is already correct, add
+`--skip-oncology-filter`.
+By default the helper does not click a fixed page coordinate or press Escape
+before each batch, because those actions can accidentally toggle Citeline filter
+chips or close the query side panel. If focus problems recur, pass both
+`--focus-x` and `--focus-y` with a known safe empty area. `--focus-escape` is
+available, but use it cautiously.
+
 The Citeline investigator search should filter on topic area = Oncology.
 If searching manually, use the Investigator All Names option and hit the
 upload symbol. A file can be uploaded, but is usually more convenient just
