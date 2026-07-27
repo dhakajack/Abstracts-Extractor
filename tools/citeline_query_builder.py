@@ -168,6 +168,13 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
                     file=sys.stderr,
                 )
                 input("Press Enter here after the Oncology filter has been added...")
+            if args.wait_for_spinner_after_oncology:
+                wait_for_loading_spinner(
+                    page,
+                    args.spinner_appear_timeout_ms,
+                    args.spinner_gone_timeout_ms,
+                    "after Oncology filter selection",
+                )
         elif args.confirm_filters:
             print(
                 "\nOncology filter automation was skipped. Add or verify "
@@ -264,10 +271,11 @@ def run_browser_batches(
             )
             time.sleep(args.post_entry_wait_seconds)
         if args.wait_for_spinner_after_entry:
-            wait_for_spinner_after_entry(
+            wait_for_loading_spinner(
                 page,
                 args.spinner_appear_timeout_ms,
                 args.spinner_gone_timeout_ms,
+                "after name entry",
             )
         if args.wait_for_results:
             if args.wait_for_url_settle:
@@ -318,6 +326,13 @@ def run_browser_batches(
                     args.clear_set_x,
                     args.clear_set_y,
                 )
+                if args.wait_for_spinner_after_clear:
+                    wait_for_loading_spinner(
+                        page,
+                        args.clear_spinner_appear_timeout_ms,
+                        args.spinner_gone_timeout_ms,
+                        "after clearing Investigator All Names",
+                    )
             else:
                 print(
                     "Remove the Investigator All Names set from the query by clicking its X, "
@@ -358,19 +373,56 @@ def has_oncology_filter(page: Any, timeout_ms: int) -> bool:
         return False
 
 
+def investigator_all_names_button(page: Any) -> Any:
+    return page.locator("button.text-filter-button").filter(has_text=re.compile(r"Investigator All Names")).first
+
+
+def investigator_all_names_input_panel(page: Any) -> Any:
+    return page.locator("span.user-import button.user-import-button, button.user-import-button, input.text-filter-input#text-filter")
+
+
+def wait_for_investigator_all_names_input_panel(page: Any, timeout_ms: int) -> None:
+    investigator_all_names_input_panel(page).first.wait_for(state="visible", timeout=timeout_ms)
+
+
+def ensure_query_panel_open(page: Any, timeout_ms: int) -> None:
+    button = investigator_all_names_button(page)
+    try:
+        button.wait_for(state="visible", timeout=min(timeout_ms, 1000))
+        return
+    except Exception:
+        pass
+
+    click_first_available(
+        page,
+        [
+            page.get_by_role("link", name=re.compile(r"^Query$", re.IGNORECASE)),
+            page.get_by_role("button", name=re.compile(r"^Query$", re.IGNORECASE)),
+            page.get_by_text(re.compile(r"^Query$", re.IGNORECASE)),
+        ],
+        timeout_ms,
+    )
+    button.wait_for(state="visible", timeout=timeout_ms)
+
+
 def select_investigator_all_names(page: Any, timeout_ms: int) -> None:
-    button = page.get_by_role("button", name="Investigator All Names")
-    try:
-        button.click(timeout=timeout_ms)
-        return
-    except Exception:
-        pass
-    try:
-        button.click(timeout=timeout_ms, force=True)
-        return
-    except Exception:
-        pass
-    button.evaluate("(element) => element.click()", timeout=timeout_ms)
+    ensure_query_panel_open(page, timeout_ms)
+    button = investigator_all_names_button(page)
+    last_error: Exception | None = None
+    for click_action in (
+        lambda: button.click(timeout=timeout_ms),
+        lambda: button.click(timeout=timeout_ms, force=True),
+        lambda: button.evaluate("(element) => element.click()", timeout=timeout_ms),
+    ):
+        try:
+            click_action()
+            wait_for_investigator_all_names_input_panel(page, timeout_ms)
+            return
+        except Exception as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    raise RuntimeError("Could not open Investigator All Names input panel")
 
 
 def select_investigator_all_names_with_manual_retry(page: Any, timeout_ms: int) -> None:
@@ -463,6 +515,7 @@ def add_investigator_names(
 
 def bulk_upload_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
     text = bulk_upload_text(names)
+    wait_for_investigator_all_names_input_panel(page, timeout_ms)
     click_first_available(
         page,
         [
@@ -498,8 +551,7 @@ def bulk_upload_investigator_names_with_manual_fallback(page: Any, names: list[S
     except Exception as exc:
         print("\nAutomatic bulk upload failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
-        print("Use the Citeline bulk upload dialog manually with these names:", file=sys.stderr)
-        print(bulk_upload_text(names), file=sys.stderr)
+        print("Fix Citeline or import this batch manually in the browser, then continue.", file=sys.stderr)
         input("Press Enter here after the names have been imported...")
 
 
@@ -559,14 +611,15 @@ def wait_for_url_to_settle(page: Any, stable_ms: int, timeout_ms: int, initial_c
     return False
 
 
-def wait_for_spinner_after_entry(page: Any, appear_timeout_ms: int, gone_timeout_ms: int) -> None:
+def wait_for_loading_spinner(page: Any, appear_timeout_ms: int, gone_timeout_ms: int, context: str) -> None:
     spinner = page.locator("div.mdl-spinner__circle:visible").first
     try:
         spinner.wait_for(state="visible", timeout=appear_timeout_ms)
-        print("Detected Citeline loading spinner; waiting for it to disappear...", file=sys.stderr)
+        print(f"Detected Citeline loading spinner {context}; waiting for it to disappear...", file=sys.stderr)
     except Exception:
         print(
-            f"No visible Citeline loading spinner detected within {appear_timeout_ms / 1000:g}s; continuing.",
+            f"No visible Citeline loading spinner detected {context} "
+            f"within {appear_timeout_ms / 1000:g}s; continuing.",
             file=sys.stderr,
         )
         return
@@ -578,7 +631,7 @@ def wait_for_spinner_after_entry(page: Any, appear_timeout_ms: int, gone_timeout
             f"Citeline loading spinner did not disappear within {gone_timeout_ms / 1000:g}s: {exc}",
             file=sys.stderr,
         )
-        print("Continuing anyway; use --post-entry-wait-seconds if this is too early.", file=sys.stderr)
+        print("Continuing anyway; use a fixed post-action wait if this is too early.", file=sys.stderr)
 
 
 def click_first_available(page: Any, candidates: list[Any], timeout_ms: int) -> None:
@@ -599,6 +652,86 @@ def click_first_available(page: Any, candidates: list[Any], timeout_ms: int) -> 
     raise RuntimeError("No click candidates were provided")
 
 
+def choose_export_all_columns(page: Any, timeout_ms: int) -> None:
+    selector = "input.mdl-radio__button[name='exportColumnOptions'][value='allColumns']"
+    radio = page.locator(selector).last
+    quick_timeout_ms = min(timeout_ms, 2000)
+    last_error: Exception | None = None
+
+    def continue_is_enabled() -> bool:
+        try:
+            return export_continue_button(page).is_enabled(timeout=500)
+        except Exception:
+            return False
+
+    attempts = [
+        (
+            "native label click",
+            lambda: radio.evaluate(
+                """(element) => {
+                    const label = element.closest("label")
+                        || Array.from(document.querySelectorAll("label")).find((candidate) => candidate.htmlFor === element.id);
+                    if (label) {
+                        label.click();
+                    } else {
+                        element.click();
+                    }
+                }""",
+                timeout=quick_timeout_ms,
+            ),
+        ),
+        (
+            "labeled control click",
+            lambda: page.get_by_label(re.compile(r"^all columns$", re.IGNORECASE)).click(timeout=quick_timeout_ms),
+        ),
+        (
+            "text click",
+            lambda: page.get_by_text(re.compile(r"^all columns$", re.IGNORECASE)).click(timeout=quick_timeout_ms),
+        ),
+        ("radio check", lambda: radio.check(timeout=quick_timeout_ms)),
+        (
+            "role check",
+            lambda: page.get_by_role("radio", name=re.compile(r"^all columns$", re.IGNORECASE)).check(
+                timeout=quick_timeout_ms
+            ),
+        ),
+    ]
+    for _description, action in attempts:
+        try:
+            action()
+            if continue_is_enabled():
+                return
+        except Exception as exc:
+            last_error = exc
+
+    try:
+        radio.check(timeout=timeout_ms)
+        return
+    except Exception as exc:
+        last_error = exc
+    if last_error:
+        raise last_error
+    raise RuntimeError("Could not select All Columns in the Citeline export dialog")
+
+
+def export_continue_button(page: Any) -> Any:
+    return page.locator("button.confirm").filter(has_text=re.compile(r"^Continue$", re.IGNORECASE)).last
+
+
+def wait_for_export_continue_enabled(page: Any, timeout_ms: int) -> None:
+    button = export_continue_button(page)
+    button.wait_for(state="visible", timeout=timeout_ms)
+    deadline = time.monotonic() + (timeout_ms / 1000)
+    while time.monotonic() < deadline:
+        try:
+            if button.is_enabled(timeout=1000):
+                return
+        except Exception:
+            pass
+        time.sleep(0.25)
+    raise RuntimeError("Citeline export Continue button did not become enabled after selecting All Columns")
+
+
 def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) -> None:
     click_first_available(
         page,
@@ -610,27 +743,13 @@ def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) 
         ],
         timeout_ms,
     )
-    try:
-        page.locator("input.mdl-radio__button[name='exportColumnOptions'][value='allColumns']").check(
-            timeout=timeout_ms
-        )
-    except Exception:
-        try:
-            page.get_by_role("radio", name=re.compile(r"^all columns$", re.IGNORECASE)).check(timeout=timeout_ms)
-        except Exception:
-            click_first_available(
-                page,
-                [
-                    page.get_by_label(re.compile(r"^all columns$", re.IGNORECASE)),
-                    page.get_by_text(re.compile(r"^all columns$", re.IGNORECASE)),
-                ],
-                timeout_ms,
-            )
+    choose_export_all_columns(page, timeout_ms)
+    wait_for_export_continue_enabled(page, timeout_ms)
     with page.expect_download(timeout=export_timeout_ms):
         click_first_available(
             page,
             [
-                page.locator("button.confirm").filter(has_text=re.compile(r"^Continue$", re.IGNORECASE)),
+                export_continue_button(page),
                 page.get_by_role("button", name=re.compile(r"^continue$", re.IGNORECASE)),
                 page.get_by_text(re.compile(r"^continue$", re.IGNORECASE)),
             ],
@@ -883,10 +1002,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Wait for Citeline's visible loading spinner to appear and disappear after name entry",
     )
     parser.add_argument(
+        "--no-wait-for-spinner-after-oncology",
+        dest="wait_for_spinner_after_oncology",
+        action="store_false",
+        help="Do not wait for Citeline's visible loading spinner after adding the Oncology filter",
+    )
+    parser.add_argument(
+        "--no-wait-for-spinner-after-clear",
+        dest="wait_for_spinner_after_clear",
+        action="store_false",
+        help="Do not wait for Citeline's visible loading spinner after clearing Investigator All Names",
+    )
+    parser.add_argument(
+        "--clear-spinner-appear-timeout-ms",
+        type=int,
+        default=2000,
+        help="How long to wait for the Citeline loading spinner to appear after clearing Investigator All Names",
+    )
+    parser.add_argument(
         "--spinner-appear-timeout-ms",
         type=int,
         default=15000,
-        help="How long to wait for the Citeline loading spinner to appear after name entry",
+        help="How long to wait for the Citeline loading spinner to appear after a query action",
     )
     parser.add_argument(
         "--spinner-gone-timeout-ms",
@@ -908,7 +1045,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--post-export-wait-seconds",
         type=float,
-        default=30,
+        default=0,
         help="Fixed wait after export/download before clearing names or starting the next batch",
     )
     parser.add_argument(
@@ -957,6 +1094,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(wait_for_results=True)
     parser.set_defaults(wait_for_url_settle=False)
     parser.set_defaults(capture_downloads=True)
+    parser.set_defaults(wait_for_spinner_after_oncology=True)
+    parser.set_defaults(wait_for_spinner_after_clear=True)
     return parser
 
 
@@ -974,10 +1113,11 @@ def main() -> int:
                 raise ValueError("--batch-names-dir requires --batch-size")
             count = write_batch_names_tsvs(names, args.batch_size, args.batch_names_dir, args.batch_names_prefix)
             print(f"Wrote {count} batch name TSV file(s) to {args.batch_names_dir}", file=sys.stderr)
-        if args.auto_export and not args.post_entry_wait_seconds:
+        if args.auto_export and not args.post_entry_wait_seconds and not args.wait_for_spinner_after_entry:
             print(
-                "Warning: --auto-export is more reliable with --post-entry-wait-seconds "
-                "because Citeline can update results after the first result count appears.",
+                "Warning: --auto-export is more reliable with --wait-for-spinner-after-entry "
+                "or --post-entry-wait-seconds because Citeline can update results after "
+                "the first result count appears.",
                 file=sys.stderr,
             )
         print(f"Prepared {len(names)} unique Citeline investigator search names", file=sys.stderr)

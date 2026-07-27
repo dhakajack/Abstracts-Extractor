@@ -369,8 +369,9 @@ transition and then works moments later; the helper now retries name entry
 automatically before asking for manual intervention.
 For a more unattended run, the helper can also use best-effort UI automation to
 export all columns and clear the Investigator All Names set between batches.
-After each bulk upload, it can wait for Citeline's visible loading spinner to
-appear and disappear before exporting:
+After selecting the Oncology filter, the helper waits for Citeline's visible
+loading spinner to appear and disappear before checking the filter chip. After
+each bulk upload, it can also wait for the spinner before exporting:
 
 ```bash
 .venv/bin/python tools/citeline_query_builder.py \
@@ -380,7 +381,6 @@ appear and disappear before exporting:
   --wait-for-spinner-after-entry \
   --auto-export \
   --auto-clear-name-set \
-  --post-export-wait-seconds 30 \
   --export-prefix esmo_all_collected_citeline_batch \
   --download-dir data/citeline/esmo_all_collected_downloads \
   --browser-channel chrome \
@@ -390,6 +390,13 @@ appear and disappear before exporting:
 
 This mode still falls back to prompts if Citeline blocks the Export, Continue,
 or clear-set click.
+If the Oncology filter is already present and should not be touched, pass
+`--skip-oncology-filter`. To skip the default spinner wait after automatic
+Oncology setup, pass `--no-wait-for-spinner-after-oncology`.
+After automatically clearing the Investigator All Names set, the helper waits
+briefly for Citeline's spinner before starting the next batch; if a spinner is
+seen, it waits for it to clear. Disable that with
+`--no-wait-for-spinner-after-clear` if it proves unnecessary.
 The clear-set fallback targets the set-level X at the far right of the
 Investigator All Names group, not the small X on an individual investigator
 chip. Citeline currently marks that control as
