@@ -192,34 +192,7 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
                 )
                 input("Press Enter here when the filters are correct...")
 
-        if args.batch_size:
-            run_browser_batches(page, args, names, PlaywrightTimeoutError, PlaywrightError)
-            report_saved_downloads(saved_downloads)
-            context.close()
-            return
-
-        select_investigator_all_names(page, args.timeout_ms)
-        print(f"Adding {len(names)} Investigator All Names terms...", file=sys.stderr)
-        for index, item in enumerate(names, start=1):
-            try:
-                add_investigator_name(page, item.name, args.timeout_ms)
-            except Exception as exc:
-                print(f"\nStopped at {index}/{len(names)}: {item.name}", file=sys.stderr)
-                print(f"Reason: {exc}", file=sys.stderr)
-                print("Add this name manually or restore the Investigator All Names panel.", file=sys.stderr)
-                input("Press Enter to retry this name...")
-                select_investigator_all_names(page, args.timeout_ms)
-                add_investigator_name(page, item.name, args.timeout_ms)
-            if index % 10 == 0 or index == len(names):
-                print(f"  added {index}/{len(names)} names", file=sys.stderr)
-            if args.delay:
-                time.sleep(args.delay)
-
-        print(
-            "\nQuery terms have been added. Review the result count, then use Citeline Export and select all columns.",
-            file=sys.stderr,
-        )
-        input("Press Enter here to close the Playwright browser session...")
+        run_browser_batches(page, args, names, PlaywrightTimeoutError, PlaywrightError)
         report_saved_downloads(saved_downloads)
         context.close()
 
@@ -253,17 +226,7 @@ def run_browser_batches(
         )
         focus_page_for_query_input(page, args.focus_x, args.focus_y, args.focus_delay, args.focus_escape)
         select_investigator_all_names_with_manual_retry(page, args.timeout_ms)
-        if args.name_entry_mode == "bulk":
-            bulk_upload_investigator_names_with_manual_fallback(page, batch, args.timeout_ms)
-        else:
-            add_investigator_names(
-                page,
-                batch,
-                args.timeout_ms,
-                args.delay,
-                args.entry_retry_count,
-                args.entry_retry_delay,
-            )
+        bulk_upload_investigator_names_with_manual_fallback(page, batch, args.timeout_ms)
         if args.post_entry_wait_seconds:
             print(
                 f"Waiting {args.post_entry_wait_seconds:g}s after name entry before result/export handling...",
@@ -440,21 +403,6 @@ def select_investigator_all_names_with_manual_retry(page: Any, timeout_ms: int) 
         select_investigator_all_names(page, timeout_ms)
 
 
-def add_investigator_name(page: Any, name: str, timeout_ms: int) -> None:
-    try:
-        page.locator("input.text-filter-input#text-filter").fill(name, timeout=timeout_ms)
-    except Exception:
-        page.get_by_role("textbox", name="Search Investigator All Names").fill(name, timeout=timeout_ms)
-    click_first_available(
-        page,
-        [
-            page.locator("button.text-filter-add"),
-            page.get_by_role("button", name="Add", exact=True),
-        ],
-        timeout_ms,
-    )
-
-
 def focus_page_for_query_input(page: Any, x: int | None, y: int | None, delay: float, press_escape: bool) -> None:
     try:
         page.bring_to_front()
@@ -466,51 +414,6 @@ def focus_page_for_query_input(page: Any, x: int | None, y: int | None, delay: f
             time.sleep(delay)
     except Exception:
         return
-
-
-def add_investigator_names(
-    page: Any,
-    names: list[SearchName],
-    timeout_ms: int,
-    delay: float,
-    retry_count: int,
-    retry_delay: float,
-) -> None:
-    print(f"Adding {len(names)} Investigator All Names terms...", file=sys.stderr)
-    for index, item in enumerate(names, start=1):
-        last_error: Exception | None = None
-        for attempt in range(1, retry_count + 2):
-            try:
-                add_investigator_name(page, item.name, timeout_ms)
-                last_error = None
-                break
-            except Exception as exc:
-                last_error = exc
-                if attempt <= retry_count:
-                    print(
-                        f"  retrying {item.name} after Citeline input miss "
-                        f"({attempt}/{retry_count})...",
-                        file=sys.stderr,
-                    )
-                    focus_page_for_query_input(page, None, None, retry_delay, False)
-                    select_investigator_all_names_with_manual_retry(page, timeout_ms)
-                    continue
-        if last_error is not None:
-            print(f"\nStopped at {index}/{len(names)} in this batch: {item.name}", file=sys.stderr)
-            print(f"Reason: {last_error}", file=sys.stderr)
-            print(
-                "Click once in Citeline, make sure the query side panel is open, "
-                "and restore the Investigator All Names panel if needed.",
-                file=sys.stderr,
-            )
-            input("Press Enter to retry this name...")
-            focus_page_for_query_input(page, None, None, 0, False)
-            select_investigator_all_names(page, timeout_ms)
-            add_investigator_name(page, item.name, timeout_ms)
-        if index % 10 == 0 or index == len(names):
-            print(f"  added {index}/{len(names)} names", file=sys.stderr)
-        if delay:
-            time.sleep(delay)
 
 
 def bulk_upload_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
@@ -919,7 +822,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--batch-size",
         type=int,
-        help="Add names to Citeline in batches, pausing for export and query reset after each batch",
+        help="Required for browser automation: bulk upload names to Citeline in batches",
     )
     parser.add_argument("--batch-start", type=int, default=1, help="1-based batch number to start from")
     parser.add_argument("--batch-limit", type=int, help="Maximum number of batches to process")
@@ -971,24 +874,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=30000,
         help="How long the Citeline URL must remain unchanged before results are treated as settled",
-    )
-    parser.add_argument(
-        "--entry-retry-count",
-        type=int,
-        default=2,
-        help="Automatic retries for Citeline investigator-name entry before prompting manually",
-    )
-    parser.add_argument(
-        "--entry-retry-delay",
-        type=float,
-        default=2.0,
-        help="Delay before automatic Citeline name-entry retries",
-    )
-    parser.add_argument(
-        "--name-entry-mode",
-        choices=("bulk", "individual"),
-        default="bulk",
-        help="How to add batch names to Citeline. Default: bulk upload.",
     )
     parser.add_argument(
         "--post-entry-wait-seconds",
@@ -1063,7 +948,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Press Escape before each batch. Off by default because Citeline may close the query side panel.",
     )
-    parser.add_argument("--delay", type=float, default=0.15, help="Small delay between adding names")
     parser.add_argument("--timeout-ms", type=int, default=8000, help="Playwright selector timeout")
     parser.add_argument("--width", type=int, default=1440)
     parser.add_argument("--height", type=int, default=900)
@@ -1113,6 +997,8 @@ def main() -> int:
                 raise ValueError("--batch-names-dir requires --batch-size")
             count = write_batch_names_tsvs(names, args.batch_size, args.batch_names_dir, args.batch_names_prefix)
             print(f"Wrote {count} batch name TSV file(s) to {args.batch_names_dir}", file=sys.stderr)
+        if not args.dry_run and not args.batch_size:
+            raise ValueError("Citeline browser automation requires --batch-size for bulk upload batches")
         if args.auto_export and not args.post_entry_wait_seconds and not args.wait_for_spinner_after_entry:
             print(
                 "Warning: --auto-export is more reliable with --wait-for-spinner-after-entry "

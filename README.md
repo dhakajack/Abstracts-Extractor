@@ -344,7 +344,7 @@ system Chrome is available, add `--browser-channel chrome`.
 If Citeline cannot handle the full name set at once, run the Playwright helper
 in batches. The helper keeps the existing login/query-builder flow and adds
 each batch with Citeline's Investigator All Names bulk upload. Bulk upload is
-preferred because Citeline appears to update results once for the imported set,
+used because Citeline appears to update results once for the imported set,
 instead of once per entered name.
 
 ```bash
@@ -353,7 +353,6 @@ instead of once per entered name.
   --names-out data/combined/esmo_all_collected_citeline_names.tsv \
   --batch-names-dir data/combined/esmo_all_collected_citeline_name_batches \
   --batch-size 100 \
-  --name-entry-mode bulk \
   --export-prefix esmo_all_collected_citeline_batch \
   --download-dir data/citeline/esmo_all_collected_downloads \
   --browser-channel chrome
@@ -364,9 +363,9 @@ Before continuing to the next batch, remove the Investigator All Names set and
 keep the Oncology filter in place. The query side panel may be open or closed;
 if Citeline blocks the Investigator All Names click, the helper pauses for a
 manual panel adjustment and retries.
-Citeline sometimes rejects the first name-entry attempt after a batch
-transition and then works moments later; the helper now retries name entry
-automatically before asking for manual intervention.
+Citeline sometimes leaves the Investigator All Names input subpanel closed
+after a batch transition; the helper clicks that subpanel button and verifies
+the bulk upload control is visible before importing names.
 For a more unattended run, the helper can also use best-effort UI automation to
 export all columns and clear the Investigator All Names set between batches.
 After selecting the Oncology filter, the helper waits for Citeline's visible
@@ -377,14 +376,12 @@ each bulk upload, it can also wait for the spinner before exporting:
 .venv/bin/python tools/citeline_query_builder.py \
   --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
   --batch-size 100 \
-  --name-entry-mode bulk \
   --wait-for-spinner-after-entry \
   --auto-export \
   --auto-clear-name-set \
   --export-prefix esmo_all_collected_citeline_batch \
   --download-dir data/citeline/esmo_all_collected_downloads \
   --browser-channel chrome \
-  --skip-oncology-filter \
   --no-wait-for-results
 ```
 
