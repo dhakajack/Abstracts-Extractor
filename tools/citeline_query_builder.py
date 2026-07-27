@@ -120,6 +120,10 @@ def write_batch_names_tsvs(names: list[SearchName], batch_size: int, directory: 
     return len(batches)
 
 
+def bulk_upload_text(names: list[SearchName]) -> str:
+    return "\n".join(item.name for item in names)
+
+
 def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
     try:
         from playwright.sync_api import Error as PlaywrightError
@@ -172,11 +176,14 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
             )
 
         if args.confirm_filters:
-            print(
-                "\nVerify the Citeline filters now. Expected: TA/Disease/Patient Segment = Oncology only.",
-                file=sys.stderr,
-            )
-            input("Press Enter here when the filters are correct...")
+            if has_oncology_filter(page, args.timeout_ms):
+                print("Detected Oncology filter in Citeline; skipping manual filter confirmation.", file=sys.stderr)
+            else:
+                print(
+                    "\nVerify the Citeline filters now. Expected: TA/Disease/Patient Segment = Oncology only.",
+                    file=sys.stderr,
+                )
+                input("Press Enter here when the filters are correct...")
 
         if args.batch_size:
             run_browser_batches(page, args, names, PlaywrightTimeoutError, PlaywrightError)
@@ -239,13 +246,29 @@ def run_browser_batches(
         )
         focus_page_for_query_input(page, args.focus_x, args.focus_y, args.focus_delay, args.focus_escape)
         select_investigator_all_names_with_manual_retry(page, args.timeout_ms)
-        add_investigator_names(page, batch, args.timeout_ms, args.delay, args.entry_retry_count, args.entry_retry_delay)
+        if args.name_entry_mode == "bulk":
+            bulk_upload_investigator_names_with_manual_fallback(page, batch, args.timeout_ms)
+        else:
+            add_investigator_names(
+                page,
+                batch,
+                args.timeout_ms,
+                args.delay,
+                args.entry_retry_count,
+                args.entry_retry_delay,
+            )
         if args.post_entry_wait_seconds:
             print(
                 f"Waiting {args.post_entry_wait_seconds:g}s after name entry before result/export handling...",
                 file=sys.stderr,
             )
             time.sleep(args.post_entry_wait_seconds)
+        if args.wait_for_spinner_after_entry:
+            wait_for_spinner_after_entry(
+                page,
+                args.spinner_appear_timeout_ms,
+                args.spinner_gone_timeout_ms,
+            )
         if args.wait_for_results:
             if args.wait_for_url_settle:
                 print(
@@ -327,6 +350,14 @@ def try_add_oncology_filter(page: Any, timeout_ms: int, timeout_error: type[Exce
         return False
 
 
+def has_oncology_filter(page: Any, timeout_ms: int) -> bool:
+    try:
+        page.locator("span.value").filter(has_text=re.compile(r"^\s*Oncology\s*$")).first.wait_for(timeout=timeout_ms)
+        return True
+    except Exception:
+        return False
+
+
 def select_investigator_all_names(page: Any, timeout_ms: int) -> None:
     button = page.get_by_role("button", name="Investigator All Names")
     try:
@@ -358,9 +389,18 @@ def select_investigator_all_names_with_manual_retry(page: Any, timeout_ms: int) 
 
 
 def add_investigator_name(page: Any, name: str, timeout_ms: int) -> None:
-    search_box = page.get_by_role("textbox", name="Search Investigator All Names")
-    search_box.fill(name, timeout=timeout_ms)
-    page.get_by_role("button", name="Add", exact=True).click(timeout=timeout_ms)
+    try:
+        page.locator("input.text-filter-input#text-filter").fill(name, timeout=timeout_ms)
+    except Exception:
+        page.get_by_role("textbox", name="Search Investigator All Names").fill(name, timeout=timeout_ms)
+    click_first_available(
+        page,
+        [
+            page.locator("button.text-filter-add"),
+            page.get_by_role("button", name="Add", exact=True),
+        ],
+        timeout_ms,
+    )
 
 
 def focus_page_for_query_input(page: Any, x: int | None, y: int | None, delay: float, press_escape: bool) -> None:
@@ -421,6 +461,48 @@ def add_investigator_names(
             time.sleep(delay)
 
 
+def bulk_upload_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
+    text = bulk_upload_text(names)
+    click_first_available(
+        page,
+        [
+            page.locator("span.user-import button.user-import-button"),
+            page.locator("button.user-import-button"),
+            page.get_by_role("button", name=re.compile(r"upload|import", re.IGNORECASE)),
+        ],
+        timeout_ms,
+    )
+    textarea = page.locator("textarea[placeholder*='Keyword']").last
+    textarea.fill(text, timeout=timeout_ms)
+    contains = page.locator("input.mdl-radio__button[name='operator'][value='contains']").last
+    try:
+        contains.check(timeout=timeout_ms)
+    except Exception:
+        contains.click(timeout=timeout_ms, force=True)
+    click_first_available(
+        page,
+        [
+            page.locator("button.confirm").filter(has_text=re.compile(r"^Import$", re.IGNORECASE)),
+            page.get_by_role("button", name=re.compile(r"^Import$", re.IGNORECASE)),
+        ],
+        timeout_ms,
+    )
+    page.locator('[data-testid="query-panel-filter"]').filter(has_text=names[0].name).first.wait_for(timeout=timeout_ms)
+
+
+def bulk_upload_investigator_names_with_manual_fallback(page: Any, names: list[SearchName], timeout_ms: int) -> None:
+    try:
+        print(f"Bulk uploading {len(names)} Investigator All Names terms...", file=sys.stderr)
+        bulk_upload_investigator_names(page, names, timeout_ms)
+        print(f"  bulk uploaded {len(names)} names", file=sys.stderr)
+    except Exception as exc:
+        print("\nAutomatic bulk upload failed.", file=sys.stderr)
+        print(f"Reason: {exc}", file=sys.stderr)
+        print("Use the Citeline bulk upload dialog manually with these names:", file=sys.stderr)
+        print(bulk_upload_text(names), file=sys.stderr)
+        input("Press Enter here after the names have been imported...")
+
+
 def wait_for_investigator_count(
     page: Any,
     timeout_ms: int,
@@ -477,6 +559,28 @@ def wait_for_url_to_settle(page: Any, stable_ms: int, timeout_ms: int, initial_c
     return False
 
 
+def wait_for_spinner_after_entry(page: Any, appear_timeout_ms: int, gone_timeout_ms: int) -> None:
+    spinner = page.locator("div.mdl-spinner__circle:visible").first
+    try:
+        spinner.wait_for(state="visible", timeout=appear_timeout_ms)
+        print("Detected Citeline loading spinner; waiting for it to disappear...", file=sys.stderr)
+    except Exception:
+        print(
+            f"No visible Citeline loading spinner detected within {appear_timeout_ms / 1000:g}s; continuing.",
+            file=sys.stderr,
+        )
+        return
+    try:
+        spinner.wait_for(state="hidden", timeout=gone_timeout_ms)
+        print("Citeline loading spinner disappeared.", file=sys.stderr)
+    except Exception as exc:
+        print(
+            f"Citeline loading spinner did not disappear within {gone_timeout_ms / 1000:g}s: {exc}",
+            file=sys.stderr,
+        )
+        print("Continuing anyway; use --post-entry-wait-seconds if this is too early.", file=sys.stderr)
+
+
 def click_first_available(page: Any, candidates: list[Any], timeout_ms: int) -> None:
     last_error: Exception | None = None
     for locator in candidates:
@@ -499,32 +603,39 @@ def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) 
     click_first_available(
         page,
         [
+            page.locator("div.ResultsTableExport-component__wrapper button.export-button"),
+            page.locator("button.export-button"),
             page.get_by_role("button", name=re.compile(r"\bexport\b", re.IGNORECASE)),
             page.get_by_text(re.compile(r"\bexport\b", re.IGNORECASE)),
         ],
         timeout_ms,
     )
     try:
-        page.get_by_role("radio", name=re.compile(r"^all columns$", re.IGNORECASE)).check(timeout=timeout_ms)
-    except Exception:
-        click_first_available(
-            page,
-            [
-                page.get_by_label(re.compile(r"^all columns$", re.IGNORECASE)),
-                page.get_by_text(re.compile(r"^all columns$", re.IGNORECASE)),
-            ],
-            timeout_ms,
+        page.locator("input.mdl-radio__button[name='exportColumnOptions'][value='allColumns']").check(
+            timeout=timeout_ms
         )
+    except Exception:
+        try:
+            page.get_by_role("radio", name=re.compile(r"^all columns$", re.IGNORECASE)).check(timeout=timeout_ms)
+        except Exception:
+            click_first_available(
+                page,
+                [
+                    page.get_by_label(re.compile(r"^all columns$", re.IGNORECASE)),
+                    page.get_by_text(re.compile(r"^all columns$", re.IGNORECASE)),
+                ],
+                timeout_ms,
+            )
     with page.expect_download(timeout=export_timeout_ms):
         click_first_available(
             page,
             [
+                page.locator("button.confirm").filter(has_text=re.compile(r"^Continue$", re.IGNORECASE)),
                 page.get_by_role("button", name=re.compile(r"^continue$", re.IGNORECASE)),
                 page.get_by_text(re.compile(r"^continue$", re.IGNORECASE)),
             ],
             timeout_ms,
         )
-
 
 def auto_export_all_columns_with_manual_fallback(page: Any, timeout_ms: int, export_timeout_ms: int) -> None:
     try:
@@ -544,12 +655,15 @@ def clear_investigator_name_set(
     clear_set_x: int | None = None,
     clear_set_y: int | None = None,
 ) -> None:
+    groups = page.locator('[data-testid="query-panel-group"]').filter(has_text=re.compile("Investigator All Names"))
+    if groups.count() == 0:
+        return
     filters = page.locator('[data-testid="query-panel-filter"]').filter(has_text=re.compile("Investigator All Names"))
     if filters.count() == 0:
         return
     last_error: Exception | None = None
     for _ in range(2):
-        target = filters.last
+        target = groups.last
         try:
             click_first_available(
                 page,
@@ -566,7 +680,7 @@ def clear_investigator_name_set(
             )
         except Exception as exc:
             last_error = exc
-        if wait_for_investigator_filter_removed(filters, timeout_ms):
+        if wait_for_investigator_group_removed(groups, timeout_ms):
             return
 
         try:
@@ -581,7 +695,7 @@ def clear_investigator_name_set(
                     page.mouse.click(set_x, box["y"] + 14)
         except Exception as exc:
             last_error = exc
-        if wait_for_investigator_filter_removed(filters, timeout_ms):
+        if wait_for_investigator_group_removed(groups, timeout_ms):
             return
     if last_error:
         raise RuntimeError(f"Investigator All Names filter was still present after clear attempts: {last_error}")
@@ -593,6 +707,18 @@ def wait_for_investigator_filter_removed(filters: Any, timeout_ms: int) -> bool:
     while time.monotonic() < deadline:
         try:
             if filters.count() == 0:
+                return True
+        except Exception:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def wait_for_investigator_group_removed(groups: Any, timeout_ms: int) -> bool:
+    deadline = time.monotonic() + (timeout_ms / 1000)
+    while time.monotonic() < deadline:
+        try:
+            if groups.count() == 0:
                 return True
         except Exception:
             return True
@@ -740,10 +866,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Delay before automatic Citeline name-entry retries",
     )
     parser.add_argument(
+        "--name-entry-mode",
+        choices=("bulk", "individual"),
+        default="bulk",
+        help="How to add batch names to Citeline. Default: bulk upload.",
+    )
+    parser.add_argument(
         "--post-entry-wait-seconds",
         type=float,
         default=0,
         help="Fixed wait after name entry before result/export handling",
+    )
+    parser.add_argument(
+        "--wait-for-spinner-after-entry",
+        action="store_true",
+        help="Wait for Citeline's visible loading spinner to appear and disappear after name entry",
+    )
+    parser.add_argument(
+        "--spinner-appear-timeout-ms",
+        type=int,
+        default=15000,
+        help="How long to wait for the Citeline loading spinner to appear after name entry",
+    )
+    parser.add_argument(
+        "--spinner-gone-timeout-ms",
+        type=int,
+        default=300000,
+        help="How long to wait for the Citeline loading spinner to disappear after it appears",
     )
     parser.add_argument(
         "--auto-export",

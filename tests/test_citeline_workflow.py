@@ -216,6 +216,14 @@ class CitelineWorkflowTest(unittest.TestCase):
         self.assertIn("Name 3\t3", second)
         self.assertIn("Name 4\t4", second)
 
+    def test_query_builder_formats_bulk_upload_names(self):
+        names = [
+            query.SearchName("Paz-Ares, Luis", 2),
+            query.SearchName("Tan, David S", 1),
+        ]
+
+        self.assertEqual(query.bulk_upload_text(names), "Paz-Ares, Luis\nTan, David S")
+
     def test_merge_emails_statuses_and_preserves_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             directory_path = Path(directory)

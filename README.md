@@ -342,10 +342,10 @@ names, omit `--dry-run`. If Playwright's bundled Chromium is not installed but
 system Chrome is available, add `--browser-channel chrome`.
 
 If Citeline cannot handle the full name set at once, run the Playwright helper
-in batches. The helper keeps the existing login/query-builder flow, adds one
-batch of names, waits for the Citeline URL to stop changing and then for
-visible investigator-count text when possible, then pauses while you export all
-columns and clear the Investigator All Names set before the next batch:
+in batches. The helper keeps the existing login/query-builder flow and adds
+each batch with Citeline's Investigator All Names bulk upload. Bulk upload is
+preferred because Citeline appears to update results once for the imported set,
+instead of once per entered name.
 
 ```bash
 .venv/bin/python tools/citeline_query_builder.py \
@@ -353,6 +353,7 @@ columns and clear the Investigator All Names set before the next batch:
   --names-out data/combined/esmo_all_collected_citeline_names.tsv \
   --batch-names-dir data/combined/esmo_all_collected_citeline_name_batches \
   --batch-size 100 \
+  --name-entry-mode bulk \
   --export-prefix esmo_all_collected_citeline_batch \
   --download-dir data/citeline/esmo_all_collected_downloads \
   --browser-channel chrome
@@ -368,13 +369,15 @@ transition and then works moments later; the helper now retries name entry
 automatically before asking for manual intervention.
 For a more unattended run, the helper can also use best-effort UI automation to
 export all columns and clear the Investigator All Names set between batches.
-Use a deliberately long fixed wait if Citeline needs time to append results:
+After each bulk upload, it can wait for Citeline's visible loading spinner to
+appear and disappear before exporting:
 
 ```bash
 .venv/bin/python tools/citeline_query_builder.py \
   --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
   --batch-size 100 \
-  --post-entry-wait-seconds 240 \
+  --name-entry-mode bulk \
+  --wait-for-spinner-after-entry \
   --auto-export \
   --auto-clear-name-set \
   --post-export-wait-seconds 30 \
@@ -394,9 +397,9 @@ chip. Citeline currently marks that control as
 The helper copies Playwright download events into `--download-dir` before the
 browser context closes, which avoids losing files that Chrome shows in the
 download bubble but stores in a temporary Playwright location.
-The helper pauses after Oncology filter setup so you can verify that only
-Oncology is selected; for resume runs where the filter is already correct, add
-`--skip-oncology-filter`.
+After Oncology filter setup, the helper checks for Citeline's `span.value`
+filter chip with value `Oncology`. If found, it skips manual confirmation;
+otherwise it pauses so you can verify the filter.
 By default the helper does not click a fixed page coordinate or press Escape
 before each batch, because those actions can accidentally toggle Citeline filter
 chips or close the query side panel. If focus problems recur, pass both
