@@ -349,8 +349,9 @@ the next batch. Batch size defaults to 100.
 ```
 
 Downloads default to a `download/` child directory beside the early-report
-workbook. The default export prefix is `citeline-<batch-size>`, such as
-`citeline-100`.
+workbook. The default export prefix is `citeline-<batch-size>`, producing files
+such as `citeline-100_001.xlsx`. Existing files are not overwritten; a numeric
+suffix is added if needed.
 For a slower Citeline session, resume, or smoke test, use the focused overrides:
 
 ```bash
@@ -370,18 +371,26 @@ loading spinner to appear and disappear before checking the filter chip; it
 also waits for the spinner after each bulk upload before exporting.
 The helper still falls back to prompts if Citeline blocks the Export, Continue,
 bulk upload, or clear-set click.
+An export is not considered complete until its Playwright download has been
+saved successfully to `--download-dir`; save failures enter the manual export
+fallback instead of clearing the current investigator set.
 If the Oncology filter is already present and should not be touched, pass
 `--skip-oncology-filter`.
-After automatically clearing the Investigator All Names set, the helper waits
-briefly for Citeline's spinner before starting the next batch; if a spinner is
-seen, it waits for it to clear.
+The helper clears any stale Investigator All Names group before the first
+selected batch and clears every successfully exported batch, including the
+final batch. After each clear, it waits briefly for Citeline's spinner; if a
+spinner is seen, it waits for it to clear.
+If a detected spinner remains stuck, the helper pauses for manual recovery and
+verifies that it is gone. It stops the run rather than exporting or advancing
+while Citeline still reports that it is loading.
 The clear-set fallback targets the set-level X at the far right of the
 Investigator All Names group, not the small X on an individual investigator
 chip. Citeline currently marks that control as
 `button.group-remove[title="Remove group"]`.
-The helper copies Playwright download events into `--download-dir` before the
-browser context closes, which avoids losing files that Chrome shows in the
-download bubble but stores in a temporary Playwright location.
+The helper saves the download object associated with each export into
+`--download-dir` before clearing the batch, which avoids losing files that
+Chrome shows in the download bubble but stores in a temporary Playwright
+location.
 After Oncology filter setup, the helper checks for Citeline's `span.value`
 filter chip with value `Oncology`. If found, it skips manual confirmation;
 otherwise it pauses so you can verify the filter.

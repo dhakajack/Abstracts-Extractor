@@ -1,6 +1,8 @@
+import argparse
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import sys
 
@@ -38,6 +40,62 @@ def read_workbook(path: Path) -> tuple[list[object], list[tuple[object, ...]]]:
 
 
 class CitelineWorkflowTest(unittest.TestCase):
+    def test_query_builder_resolves_runtime_defaults(self):
+        args = query.build_parser().parse_args(
+            ["--early-report", "data/combined/early.xlsx", "--batch-size", "50"]
+        )
+
+        resolved = query.resolve_runtime_args(args)
+
+        self.assertEqual(resolved.download_dir, Path("data/combined/download"))
+        self.assertEqual(resolved.export_prefix, "citeline-50")
+        self.assertEqual(resolved.browser_channel, "chrome")
+        self.assertTrue(resolved.oncology_filter)
+
+    def test_query_builder_preserves_explicit_runtime_paths_and_prefix(self):
+        args = query.build_parser().parse_args(
+            [
+                "--early-report",
+                "data/combined/early.xlsx",
+                "--download-dir",
+                "data/citeline/custom",
+                "--export-prefix",
+                "esmo",
+            ]
+        )
+
+        resolved = query.resolve_runtime_args(args)
+
+        self.assertEqual(resolved.download_dir, Path("data/citeline/custom"))
+        self.assertEqual(resolved.export_prefix, "esmo")
+
+    def test_query_builder_rejects_nonpositive_numeric_arguments(self):
+        parser = query.build_parser()
+        for option in (
+            "--max-names",
+            "--batch-size",
+            "--batch-start",
+            "--batch-limit",
+            "--export-timeout-ms",
+            "--timeout-ms",
+        ):
+            for value in ("0", "-1"):
+                with self.subTest(option=option, value=value):
+                    with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                        parser.parse_args(["--early-report", "early.xlsx", option, value])
+
+    def test_query_builder_rejects_out_of_range_batch_before_browser_launch(self):
+        with (
+            mock.patch("sys.argv", ["citeline_query_builder.py", "--early-report", "early.xlsx", "--batch-start", "2"]),
+            mock.patch.object(query, "read_early_report_names", return_value=[query.SearchName("Name 1", 1)]),
+            mock.patch.object(query, "run_browser") as run_browser,
+            mock.patch("sys.stderr"),
+        ):
+            result = query.main()
+
+        self.assertEqual(result, 1)
+        run_browser.assert_not_called()
+
     def test_query_builder_extracts_unique_paste_into_citeline_names(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "early.xlsx"
@@ -223,6 +281,145 @@ class CitelineWorkflowTest(unittest.TestCase):
         ]
 
         self.assertEqual(query.bulk_upload_text(names), "Paz-Ares, Luis\nTan, David S")
+
+    def test_query_builder_uses_prefix_and_batch_number_for_download_filename(self):
+        self.assertEqual(
+            query.batch_export_filename("citeline-100", 3, "Investigator Export.xlsx"),
+            "citeline-100_003.xlsx",
+        )
+        self.assertEqual(
+            query.batch_export_filename("ESMO / Europe", 12, "Investigators.csv"),
+            "ESMO _ Europe_012.csv",
+        )
+
+    def test_query_builder_only_records_successfully_saved_downloads(self):
+        class Download:
+            suggested_filename = "Investigator Export.xlsx"
+
+            def __init__(self, error: Exception | None = None):
+                self.error = error
+                self.target: Path | None = None
+
+            def save_as(self, target: Path) -> None:
+                if self.error:
+                    raise self.error
+                self.target = target
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory_path = Path(directory)
+            saved: list[Path] = []
+            successful = Download()
+
+            with mock.patch("sys.stderr"):
+                target = query.save_batch_download(successful, directory_path, "citeline-100", 2, saved)
+
+            self.assertEqual(target, directory_path / "citeline-100_002.xlsx")
+            self.assertEqual(successful.target, target)
+            self.assertEqual(saved, [target])
+
+            with mock.patch("sys.stderr"), self.assertRaisesRegex(OSError, "disk full"):
+                query.save_batch_download(
+                    Download(OSError("disk full")),
+                    directory_path,
+                    "citeline-100",
+                    3,
+                    saved,
+                )
+
+        self.assertEqual(saved, [target])
+
+    def test_query_builder_stops_when_visible_spinner_never_clears(self):
+        class Spinner:
+            def wait_for(self, state: str, timeout: int) -> None:
+                if state == "hidden":
+                    raise TimeoutError("still visible")
+
+        class Locator:
+            first = Spinner()
+
+        class Page:
+            def locator(self, selector: str) -> Locator:
+                return Locator()
+
+        with mock.patch("sys.stderr"), self.assertRaisesRegex(query.LoadingSpinnerTimeoutError, "did not disappear"):
+            query.wait_for_loading_spinner(Page(), 1, 1, "after name entry")
+
+    def test_query_builder_does_not_continue_after_failed_manual_spinner_check(self):
+        class Spinner:
+            def wait_for(self, state: str, timeout: int) -> None:
+                if state == "hidden":
+                    raise TimeoutError("still visible")
+
+        class Locator:
+            first = Spinner()
+
+        class Page:
+            def locator(self, selector: str) -> Locator:
+                return Locator()
+
+        with (
+            mock.patch("builtins.input", return_value=""),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(query.LoadingSpinnerTimeoutError, "still visible"),
+        ):
+            query.wait_for_loading_spinner_with_manual_fallback(Page(), 1, 1, 1, "after name entry")
+
+    def test_query_builder_clears_stale_and_final_investigator_groups(self):
+        args = argparse.Namespace(
+            batch_size=2,
+            batch_start=1,
+            batch_limit=1,
+            timeout_ms=1,
+            export_timeout_ms=1,
+            download_dir=Path("download"),
+            export_prefix="citeline-2",
+        )
+        names = [query.SearchName("Name 1", 1), query.SearchName("Name 2", 1)]
+
+        with (
+            mock.patch.object(query, "ensure_query_panel_open"),
+            mock.patch.object(query, "clear_investigator_name_set_with_manual_fallback") as clear,
+            mock.patch.object(query, "wait_for_loading_spinner_with_manual_fallback"),
+            mock.patch.object(query, "select_investigator_all_names_with_manual_retry"),
+            mock.patch.object(query, "bulk_upload_investigator_names_with_manual_fallback"),
+            mock.patch.object(query, "export_all_columns_with_manual_fallback") as export,
+            mock.patch("builtins.input", return_value=""),
+            mock.patch("sys.stderr"),
+        ):
+            query.run_browser_batches(object(), args, names, [])
+
+        self.assertEqual(clear.call_count, 2)
+        export.assert_called_once()
+
+    def test_query_builder_does_not_clear_batch_after_unsaved_export(self):
+        args = argparse.Namespace(
+            batch_size=1,
+            batch_start=1,
+            batch_limit=1,
+            timeout_ms=1,
+            export_timeout_ms=1,
+            download_dir=Path("download"),
+            export_prefix="citeline-1",
+        )
+        names = [query.SearchName("Name 1", 1)]
+
+        with (
+            mock.patch.object(query, "ensure_query_panel_open"),
+            mock.patch.object(query, "clear_investigator_name_set_with_manual_fallback") as clear,
+            mock.patch.object(query, "wait_for_loading_spinner_with_manual_fallback"),
+            mock.patch.object(query, "select_investigator_all_names_with_manual_retry"),
+            mock.patch.object(query, "bulk_upload_investigator_names_with_manual_fallback"),
+            mock.patch.object(
+                query,
+                "export_all_columns_with_manual_fallback",
+                side_effect=RuntimeError("download was not saved"),
+            ),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(RuntimeError, "download was not saved"),
+        ):
+            query.run_browser_batches(object(), args, names, [])
+
+        self.assertEqual(clear.call_count, 1)
 
     def test_merge_emails_statuses_and_preserves_rows(self):
         with tempfile.TemporaryDirectory() as directory:

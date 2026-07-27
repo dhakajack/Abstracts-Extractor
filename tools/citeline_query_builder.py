@@ -11,7 +11,6 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +34,31 @@ class SearchName:
     row_count: int
 
 
+class LoadingSpinnerTimeoutError(RuntimeError):
+    """Citeline showed a loading spinner that did not clear in time."""
+
+
 def clean_cell(value: Any) -> str:
     return str(value or "").strip()
+
+
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def resolve_runtime_args(args: argparse.Namespace) -> argparse.Namespace:
+    """Derive argument values that depend on other parsed arguments."""
+
+    if args.export_prefix is None:
+        args.export_prefix = f"citeline-{args.batch_size}"
+    if not clean_cell(args.export_prefix):
+        raise ValueError("--export-prefix must not be empty")
+    if args.download_dir is None:
+        args.download_dir = args.early_report.parent / "download"
+    return args
 
 
 def header_map(headers: list[Any]) -> dict[str, int]:
@@ -157,7 +179,6 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
         page = context.pages[0] if context.pages else context.new_page()
         saved_downloads: list[Path] = []
         args.download_dir.mkdir(parents=True, exist_ok=True)
-        page.on("download", lambda download: save_download(download, args.download_dir, saved_downloads))
         if args.start_url:
             page.goto(args.start_url, wait_until="domcontentloaded")
 
@@ -175,10 +196,11 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
                     file=sys.stderr,
                 )
                 input("Press Enter here after the Oncology filter has been added...")
-            wait_for_loading_spinner(
+            wait_for_loading_spinner_with_manual_fallback(
                 page,
                 SPINNER_APPEAR_TIMEOUT_MS,
                 SPINNER_GONE_TIMEOUT_MS,
+                args.timeout_ms,
                 "after Oncology filter selection",
             )
             if has_oncology_filter(page, args.timeout_ms):
@@ -192,7 +214,7 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
         else:
             print("Oncology filter automation was skipped.", file=sys.stderr)
 
-        run_browser_batches(page, args, names)
+        run_browser_batches(page, args, names, saved_downloads)
         report_saved_downloads(saved_downloads)
         context.close()
 
@@ -201,18 +223,26 @@ def run_browser_batches(
     page: Any,
     args: argparse.Namespace,
     names: list[SearchName],
+    saved_downloads: list[Path],
 ) -> None:
     batches = selected_batches(names, args.batch_size, args.batch_start, args.batch_limit)
     total_batches = math.ceil(len(names) / args.batch_size) if names else 0
     if not batches:
-        print("\nNo batches selected.", file=sys.stderr)
-        input("Press Enter here to close the Playwright browser session...")
-        return
+        raise ValueError("No Citeline batches were selected")
 
     print(
         f"\nRunning {len(batches)} selected batch(es) of {args.batch_size} names "
         f"from {len(names)} total names.",
         file=sys.stderr,
+    )
+    ensure_query_panel_open(page, args.timeout_ms)
+    clear_investigator_name_set_with_manual_fallback(page, args.timeout_ms)
+    wait_for_loading_spinner_with_manual_fallback(
+        page,
+        CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
+        SPINNER_GONE_TIMEOUT_MS,
+        args.timeout_ms,
+        "after clearing any pre-existing Investigator All Names group",
     )
     for batch_number, batch in batches:
         first_name_index = (batch_number - 1) * args.batch_size + 1
@@ -224,24 +254,36 @@ def run_browser_batches(
         )
         select_investigator_all_names_with_manual_retry(page, args.timeout_ms)
         bulk_upload_investigator_names_with_manual_fallback(page, batch, args.timeout_ms)
-        wait_for_loading_spinner(page, SPINNER_APPEAR_TIMEOUT_MS, SPINNER_GONE_TIMEOUT_MS, "after name entry")
+        wait_for_loading_spinner_with_manual_fallback(
+            page,
+            SPINNER_APPEAR_TIMEOUT_MS,
+            SPINNER_GONE_TIMEOUT_MS,
+            args.timeout_ms,
+            "after name entry",
+        )
 
         print(
-            "Export this batch from Citeline with all columns. "
-            "Use a filename such as "
-            f"{args.export_prefix}_{batch_number:03d}.xlsx.",
+            f"Exporting this batch with all columns as {args.export_prefix}_{batch_number:03d}.xlsx.",
             file=sys.stderr,
         )
-        auto_export_all_columns_with_manual_fallback(page, args.timeout_ms, args.export_timeout_ms)
+        export_all_columns_with_manual_fallback(
+            page,
+            args.timeout_ms,
+            args.export_timeout_ms,
+            args.download_dir,
+            args.export_prefix,
+            batch_number,
+            saved_downloads,
+        )
 
-        if batch_number != batches[-1][0]:
-            clear_investigator_name_set_with_manual_fallback(page, args.timeout_ms)
-            wait_for_loading_spinner(
-                page,
-                CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
-                SPINNER_GONE_TIMEOUT_MS,
-                "after clearing Investigator All Names",
-            )
+        clear_investigator_name_set_with_manual_fallback(page, args.timeout_ms)
+        wait_for_loading_spinner_with_manual_fallback(
+            page,
+            CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
+            SPINNER_GONE_TIMEOUT_MS,
+            args.timeout_ms,
+            "after clearing Investigator All Names",
+        )
 
     print(
         "\nSelected batches are done. Combine the downloaded Citeline workbooks, then run "
@@ -280,7 +322,7 @@ def investigator_all_names_button(page: Any) -> Any:
 
 
 def investigator_all_names_input_panel(page: Any) -> Any:
-    return page.locator("span.user-import button.user-import-button, button.user-import-button, input.text-filter-input#text-filter")
+    return page.locator("span.user-import button.user-import-button")
 
 
 def wait_for_investigator_all_names_input_panel(page: Any, timeout_ms: int) -> None:
@@ -369,6 +411,12 @@ def bulk_upload_investigator_names(page: Any, names: list[SearchName], timeout_m
         ],
         timeout_ms,
     )
+    wait_for_uploaded_investigator_names(page, names, timeout_ms)
+
+
+def wait_for_uploaded_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
+    if not names:
+        raise ValueError("Cannot verify an empty Investigator All Names upload")
     page.locator('[data-testid="query-panel-filter"]').filter(has_text=names[0].name).first.wait_for(timeout=timeout_ms)
 
 
@@ -380,8 +428,9 @@ def bulk_upload_investigator_names_with_manual_fallback(page: Any, names: list[S
     except Exception as exc:
         print("\nAutomatic bulk upload failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
-        print("Fix Citeline or import this batch manually in the browser, then continue.", file=sys.stderr)
+        print("Import this batch manually in the browser, then continue.", file=sys.stderr)
         input("Press Enter here after the names have been imported...")
+        wait_for_uploaded_investigator_names(page, names, timeout_ms)
 
 
 def wait_for_loading_spinner(page: Any, appear_timeout_ms: int, gone_timeout_ms: int, context: str) -> None:
@@ -400,11 +449,38 @@ def wait_for_loading_spinner(page: Any, appear_timeout_ms: int, gone_timeout_ms:
         spinner.wait_for(state="hidden", timeout=gone_timeout_ms)
         print("Citeline loading spinner disappeared.", file=sys.stderr)
     except Exception as exc:
+        raise LoadingSpinnerTimeoutError(
+            f"Citeline loading spinner did not disappear {context} "
+            f"within {gone_timeout_ms / 1000:g}s"
+        ) from exc
+
+
+def wait_for_loading_spinner_with_manual_fallback(
+    page: Any,
+    appear_timeout_ms: int,
+    gone_timeout_ms: int,
+    verification_timeout_ms: int,
+    context: str,
+) -> None:
+    try:
+        wait_for_loading_spinner(page, appear_timeout_ms, gone_timeout_ms, context)
+        return
+    except LoadingSpinnerTimeoutError as exc:
+        print(f"\n{exc}.", file=sys.stderr)
         print(
-            f"Citeline loading spinner did not disappear within {gone_timeout_ms / 1000:g}s: {exc}",
+            "Do not continue while Citeline is still loading. Wait for the spinner to clear; "
+            "if it remains stuck, stop this run and retry with a smaller batch.",
             file=sys.stderr,
         )
-        print("Continuing anyway; use a fixed post-action wait if this is too early.", file=sys.stderr)
+        input("Press Enter here after the Citeline spinner has cleared...")
+
+    spinner = page.locator("div.mdl-spinner__circle:visible").first
+    try:
+        spinner.wait_for(state="hidden", timeout=verification_timeout_ms)
+    except Exception as exc:
+        raise LoadingSpinnerTimeoutError(
+            f"Citeline loading spinner is still visible {context}; stopping before the next action"
+        ) from exc
 
 
 def click_first_available(page: Any, candidates: list[Any], timeout_ms: int) -> None:
@@ -505,7 +581,7 @@ def wait_for_export_continue_enabled(page: Any, timeout_ms: int) -> None:
     raise RuntimeError("Citeline export Continue button did not become enabled after selecting All Columns")
 
 
-def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) -> None:
+def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) -> Any:
     click_first_available(
         page,
         [
@@ -518,7 +594,7 @@ def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) 
     )
     choose_export_all_columns(page, timeout_ms)
     wait_for_export_continue_enabled(page, timeout_ms)
-    with page.expect_download(timeout=export_timeout_ms):
+    with page.expect_download(timeout=export_timeout_ms) as download_info:
         click_first_available(
             page,
             [
@@ -528,17 +604,44 @@ def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) 
             ],
             timeout_ms,
         )
+    return download_info.value
 
-def auto_export_all_columns_with_manual_fallback(page: Any, timeout_ms: int, export_timeout_ms: int) -> None:
+
+def export_all_columns_with_manual_fallback(
+    page: Any,
+    timeout_ms: int,
+    export_timeout_ms: int,
+    download_dir: Path,
+    export_prefix: str,
+    batch_number: int,
+    saved_downloads: list[Path],
+) -> Path:
     try:
         print("Attempting automatic Citeline export with all columns...", file=sys.stderr)
-        auto_export_all_columns(page, timeout_ms, export_timeout_ms)
-        print("Citeline export download was detected.", file=sys.stderr)
+        download = auto_export_all_columns(page, timeout_ms, export_timeout_ms)
+        target = save_batch_download(download, download_dir, export_prefix, batch_number, saved_downloads)
+        print("Citeline export download was saved.", file=sys.stderr)
+        return target
     except Exception as exc:
         print("\nAutomatic Citeline export failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
-        print("Export this batch manually with all columns.", file=sys.stderr)
-        input("Press Enter here after this batch export has downloaded...")
+        print(
+            "Export this batch manually with all columns. The download must complete before continuing.",
+            file=sys.stderr,
+        )
+
+    try:
+        with page.expect_download(timeout=export_timeout_ms) as download_info:
+            input("Press Enter here after this batch export has downloaded...")
+        return save_batch_download(
+            download_info.value,
+            download_dir,
+            export_prefix,
+            batch_number,
+            saved_downloads,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Manual Citeline export was not captured and saved: {exc}") from exc
 
 
 def clear_investigator_name_set(page: Any, timeout_ms: int) -> None:
@@ -578,7 +681,7 @@ def wait_for_investigator_group_removed(groups: Any, timeout_ms: int) -> bool:
             if groups.count() == 0:
                 return True
         except Exception:
-            return True
+            return False
         time.sleep(0.25)
     return False
 
@@ -593,6 +696,11 @@ def clear_investigator_name_set_with_manual_fallback(page: Any, timeout_ms: int)
         print(f"Reason: {exc}", file=sys.stderr)
         print("Remove the Investigator All Names set manually, leaving Oncology in place.", file=sys.stderr)
         input("Press Enter here when the query is ready for the next batch...")
+        groups = page.locator('[data-testid="query-panel-group"]').filter(
+            has_text=re.compile("Investigator All Names")
+        )
+        if not wait_for_investigator_group_removed(groups, timeout_ms):
+            raise RuntimeError("Investigator All Names set is still present after manual clear")
 
 
 def safe_filename(value: str) -> str:
@@ -614,16 +722,24 @@ def unique_path(directory: Path, filename: str) -> Path:
     raise RuntimeError(f"Could not choose a unique download path for {candidate}")
 
 
-def save_download(download: Any, directory: Path, saved_downloads: list[Path]) -> None:
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"{timestamp}_{safe_filename(download.suggested_filename)}"
+def batch_export_filename(export_prefix: str, batch_number: int, suggested_filename: str) -> str:
+    suffix = Path(safe_filename(suggested_filename)).suffix or ".xlsx"
+    return f"{safe_filename(export_prefix)}_{batch_number:03d}{suffix}"
+
+
+def save_batch_download(
+    download: Any,
+    directory: Path,
+    export_prefix: str,
+    batch_number: int,
+    saved_downloads: list[Path],
+) -> Path:
+    filename = batch_export_filename(export_prefix, batch_number, download.suggested_filename)
     target = unique_path(directory, filename)
-    try:
-        download.save_as(target)
-        saved_downloads.append(target)
-        print(f"Saved Citeline download: {target}", file=sys.stderr)
-    except Exception as exc:
-        print(f"Warning: could not save Citeline download {filename}: {exc}", file=sys.stderr)
+    download.save_as(target)
+    saved_downloads.append(target)
+    print(f"Saved Citeline download: {target}", file=sys.stderr)
+    return target
 
 
 def report_saved_downloads(saved_downloads: list[Path]) -> None:
@@ -648,34 +764,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-aliases", action="store_true", help="Do not add curated Citeline name aliases")
     parser.add_argument("--dry-run", action="store_true", help="Write/print names only; do not open Citeline")
     parser.add_argument("--start-url", default=DEFAULT_START_URL, help="Initial Citeline URL; use '' to open blank")
-    parser.add_argument("--max-names", type=int, help="Limit names for a smoke test")
+    parser.add_argument("--max-names", type=positive_int, help="Limit names for a smoke test")
     parser.add_argument(
         "--batch-size",
-        type=int,
+        type=positive_int,
         default=DEFAULT_BATCH_SIZE,
         help=f"Bulk upload names to Citeline in batches. Default: {DEFAULT_BATCH_SIZE}",
     )
-    parser.add_argument("--batch-start", type=int, default=1, help="1-based batch number to start from")
-    parser.add_argument("--batch-limit", type=int, help="Maximum number of batches to process")
+    parser.add_argument("--batch-start", type=positive_int, default=1, help="1-based batch number to start from")
+    parser.add_argument("--batch-limit", type=positive_int, help="Maximum number of batches to process")
     parser.add_argument(
         "--batch-names-dir",
         type=Path,
         help="Optional directory for per-batch TSV name files",
     )
     parser.add_argument("--batch-names-prefix", default="citeline_names_batch")
-    parser.add_argument("--export-prefix", help="Downloaded export filename prefix. Default: citeline-<batch-size>")
+    parser.add_argument("--export-prefix", help="Saved export filename prefix. Default: citeline-<batch-size>")
     parser.add_argument(
         "--download-dir",
         type=Path,
-        help="Directory where Playwright download events are copied. Default: <early-report directory>/download",
+        help="Directory where exported files are saved. Default: <early-report directory>/download",
     )
     parser.add_argument(
         "--export-timeout-ms",
-        type=int,
+        type=positive_int,
         default=900000,
         help="Maximum time to wait for an automatic Citeline export download",
     )
-    parser.add_argument("--timeout-ms", type=int, default=8000, help="Playwright selector timeout")
+    parser.add_argument("--timeout-ms", type=positive_int, default=8000, help="Playwright selector timeout")
     parser.add_argument(
         "--browser-channel",
         default=DEFAULT_BROWSER_CHANNEL,
@@ -695,18 +811,19 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        if args.export_prefix is None:
-            args.export_prefix = f"citeline-{args.batch_size}"
-        if args.download_dir is None:
-            args.download_dir = args.early_report.parent / "download"
+        resolve_runtime_args(args)
         names = read_early_report_names(args.early_report, args.alias_file, not args.no_aliases)
         if args.max_names is not None:
             names = names[: args.max_names]
+        selected = selected_batches(names, args.batch_size, args.batch_start, args.batch_limit)
+        if not args.dry_run and not selected:
+            raise ValueError(
+                f"No Citeline batches selected from {len(names)} prepared names; "
+                "check --batch-start and the early report"
+            )
         if args.names_out:
             write_names_tsv(names, args.names_out)
         if args.batch_names_dir:
-            if not args.batch_size:
-                raise ValueError("--batch-names-dir requires --batch-size")
             count = write_batch_names_tsvs(names, args.batch_size, args.batch_names_dir, args.batch_names_prefix)
             print(f"Wrote {count} batch name TSV file(s) to {args.batch_names_dir}", file=sys.stderr)
         print(f"Prepared {len(names)} unique Citeline investigator search names", file=sys.stderr)
