@@ -338,62 +338,43 @@ Build a search-name list or run the supervised Citeline browser helper:
 ```
 
 To drive the Citeline query page with Playwright after reviewing the dry-run
-names, omit `--dry-run`. If Playwright's bundled Chromium is not installed but
-system Chrome is available, add `--browser-channel chrome`.
+names, omit `--dry-run`. The helper keeps the existing login/query-builder flow,
+adds each batch with Citeline's Investigator All Names bulk upload, filters on
+Oncology, exports all columns, saves downloads, clears the name set, and starts
+the next batch. Batch size defaults to 100.
 
-If Citeline cannot handle the full name set at once, run the Playwright helper
-in batches. The helper keeps the existing login/query-builder flow and adds
-each batch with Citeline's Investigator All Names bulk upload. Bulk upload is
-used because Citeline appears to update results once for the imported set,
-instead of once per entered name.
+```bash
+.venv/bin/python tools/citeline_query_builder.py \
+  --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx
+```
+
+Downloads default to a `download/` child directory beside the early-report
+workbook. The default export prefix is `citeline-<batch-size>`, such as
+`citeline-100`.
+For a slower Citeline session, resume, or smoke test, use the focused overrides:
 
 ```bash
 .venv/bin/python tools/citeline_query_builder.py \
   --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
-  --names-out data/combined/esmo_all_collected_citeline_names.tsv \
-  --batch-names-dir data/combined/esmo_all_collected_citeline_name_batches \
-  --batch-size 100 \
-  --export-prefix esmo_all_collected_citeline_batch \
-  --download-dir data/citeline/esmo_all_collected_downloads \
-  --browser-channel chrome
+  --batch-size 50 \
+  --batch-start 3 \
+  --batch-limit 1 \
+  --download-dir data/citeline/esmo_all_collected_downloads
 ```
 
-For a smoke test or resume, add `--batch-limit 1` or `--batch-start N`.
-Before continuing to the next batch, remove the Investigator All Names set and
-keep the Oncology filter in place. The query side panel may be open or closed;
-if Citeline blocks the Investigator All Names click, the helper pauses for a
-manual panel adjustment and retries.
 Citeline sometimes leaves the Investigator All Names input subpanel closed
 after a batch transition; the helper clicks that subpanel button and verifies
 the bulk upload control is visible before importing names.
-For a more unattended run, the helper can also use best-effort UI automation to
-export all columns and clear the Investigator All Names set between batches.
 After selecting the Oncology filter, the helper waits for Citeline's visible
-loading spinner to appear and disappear before checking the filter chip. After
-each bulk upload, it can also wait for the spinner before exporting:
-
-```bash
-.venv/bin/python tools/citeline_query_builder.py \
-  --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx \
-  --batch-size 100 \
-  --wait-for-spinner-after-entry \
-  --auto-export \
-  --auto-clear-name-set \
-  --export-prefix esmo_all_collected_citeline_batch \
-  --download-dir data/citeline/esmo_all_collected_downloads \
-  --browser-channel chrome \
-  --no-wait-for-results
-```
-
-This mode still falls back to prompts if Citeline blocks the Export, Continue,
-or clear-set click.
+loading spinner to appear and disappear before checking the filter chip; it
+also waits for the spinner after each bulk upload before exporting.
+The helper still falls back to prompts if Citeline blocks the Export, Continue,
+bulk upload, or clear-set click.
 If the Oncology filter is already present and should not be touched, pass
-`--skip-oncology-filter`. To skip the default spinner wait after automatic
-Oncology setup, pass `--no-wait-for-spinner-after-oncology`.
+`--skip-oncology-filter`.
 After automatically clearing the Investigator All Names set, the helper waits
 briefly for Citeline's spinner before starting the next batch; if a spinner is
-seen, it waits for it to clear. Disable that with
-`--no-wait-for-spinner-after-clear` if it proves unnecessary.
+seen, it waits for it to clear.
 The clear-set fallback targets the set-level X at the far right of the
 Investigator All Names group, not the small X on an individual investigator
 chip. Citeline currently marks that control as
@@ -404,11 +385,6 @@ download bubble but stores in a temporary Playwright location.
 After Oncology filter setup, the helper checks for Citeline's `span.value`
 filter chip with value `Oncology`. If found, it skips manual confirmation;
 otherwise it pauses so you can verify the filter.
-By default the helper does not click a fixed page coordinate or press Escape
-before each batch, because those actions can accidentally toggle Citeline filter
-chips or close the query side panel. If focus problems recur, pass both
-`--focus-x` and `--focus-y` with a known safe empty area. `--focus-escape` is
-available, but use it cautiously.
 
 The Citeline investigator search should filter on topic area = Oncology.
 If searching manually, use the Investigator All Names option and hit the
