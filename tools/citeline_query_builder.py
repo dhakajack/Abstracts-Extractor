@@ -8,7 +8,7 @@ import csv
 import math
 import re
 import sys
-import time
+from collections.abc import Sequence
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,8 +34,23 @@ class SearchName:
     row_count: int
 
 
-class LoadingSpinnerTimeoutError(RuntimeError):
-    """Citeline showed a loading spinner that did not clear in time."""
+@dataclass(frozen=True)
+class CitelineBatch:
+    number: int
+    names: tuple[SearchName, ...]
+
+
+@dataclass(frozen=True)
+class CitelineRunConfig:
+    profile_dir: Path
+    download_dir: Path
+    export_prefix: str
+    start_url: str
+    browser_channel: str | None
+    batch_size: int
+    timeout_ms: int
+    export_timeout_ms: int
+    oncology_filter: bool
 
 
 def clean_cell(value: Any) -> str:
@@ -49,16 +64,28 @@ def positive_int(value: str) -> int:
     return parsed
 
 
-def resolve_runtime_args(args: argparse.Namespace) -> argparse.Namespace:
-    """Derive argument values that depend on other parsed arguments."""
+def run_config_from_args(args: argparse.Namespace) -> CitelineRunConfig:
+    """Resolve browser workflow configuration from parsed CLI arguments."""
 
-    if args.export_prefix is None:
-        args.export_prefix = f"citeline-{args.batch_size}"
-    if not clean_cell(args.export_prefix):
+    export_prefix = (
+        f"citeline-{args.batch_size}"
+        if args.export_prefix is None
+        else args.export_prefix
+    )
+    if not clean_cell(export_prefix):
         raise ValueError("--export-prefix must not be empty")
-    if args.download_dir is None:
-        args.download_dir = args.early_report.parent / "download"
-    return args
+    download_dir = args.download_dir or args.early_report.parent / "download"
+    return CitelineRunConfig(
+        profile_dir=args.profile_dir,
+        download_dir=download_dir,
+        export_prefix=export_prefix,
+        start_url=args.start_url,
+        browser_channel=args.browser_channel,
+        batch_size=args.batch_size,
+        timeout_ms=args.timeout_ms,
+        export_timeout_ms=args.export_timeout_ms,
+        oncology_filter=args.oncology_filter,
+    )
 
 
 def header_map(headers: list[Any]) -> dict[str, int]:
@@ -86,28 +113,31 @@ def read_early_report_names(
         raise RuntimeError("openpyxl is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
 
     workbook = load_workbook(path, read_only=True, data_only=True)
-    sheet = workbook.active
-    rows = sheet.iter_rows(values_only=True)
     try:
-        headers = list(next(rows))
-    except StopIteration:
-        return []
-    columns = header_map(headers)
-    search_column = columns.get("paste_into_citeline")
-    if search_column is None:
-        raise ValueError(f"{path} must contain a paste_into_citeline column")
+        sheet = workbook.active
+        rows = sheet.iter_rows(values_only=True)
+        try:
+            headers = list(next(rows))
+        except StopIteration:
+            return []
+        columns = header_map(headers)
+        search_column = columns.get("paste_into_citeline")
+        if search_column is None:
+            raise ValueError(f"{path} must contain a paste_into_citeline column")
 
-    aliases = citeline_aliases.load_aliases(alias_file, use_aliases)
-    counts: Counter[str] = Counter()
-    order: list[str] = []
-    for row in rows:
-        value = clean_cell(row[search_column] if search_column < len(row) else "")
-        if not value:
-            continue
-        add_search_name(value, counts, order)
-        for canonical_name in citeline_aliases.canonical_names_for(value, aliases):
-            add_search_name(canonical_name, counts, order)
-    return [SearchName(name=value, row_count=counts[value]) for value in order]
+        aliases = citeline_aliases.load_aliases(alias_file, use_aliases)
+        counts: Counter[str] = Counter()
+        order: list[str] = []
+        for row in rows:
+            value = clean_cell(row[search_column] if search_column < len(row) else "")
+            if not value:
+                continue
+            add_search_name(value, counts, order)
+            for canonical_name in citeline_aliases.canonical_names_for(value, aliases):
+                add_search_name(canonical_name, counts, order)
+        return [SearchName(name=value, row_count=counts[value]) for value in order]
+    finally:
+        workbook.close()
 
 
 def write_names_tsv(names: list[SearchName], path: Path) -> None:
@@ -141,6 +171,18 @@ def selected_batches(
     return list(enumerate(batches[start_index:end_index], start=batch_start))
 
 
+def build_batch_plan(
+    names: list[SearchName],
+    batch_size: int,
+    batch_start: int = 1,
+    batch_limit: int | None = None,
+) -> tuple[CitelineBatch, ...]:
+    return tuple(
+        CitelineBatch(number=number, names=tuple(batch))
+        for number, batch in selected_batches(names, batch_size, batch_start, batch_limit)
+    )
+
+
 def write_batch_names_tsvs(names: list[SearchName], batch_size: int, directory: Path, prefix: str) -> int:
     batches = split_batches(names, batch_size)
     directory.mkdir(parents=True, exist_ok=True)
@@ -150,14 +192,18 @@ def write_batch_names_tsvs(names: list[SearchName], batch_size: int, directory: 
     return len(batches)
 
 
-def bulk_upload_text(names: list[SearchName]) -> str:
+def bulk_upload_text(names: Sequence[SearchName]) -> str:
     return "\n".join(item.name for item in names)
 
 
-def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
+def run_browser(
+    config: CitelineRunConfig,
+    batches: tuple[CitelineBatch, ...],
+    total_name_count: int,
+) -> None:
     try:
+        from citeline_browser import CitelinePage, CitelineStateError, LoadingSpinnerTimeoutError
         from playwright.sync_api import Error as PlaywrightError
-        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
         raise RuntimeError(
@@ -165,7 +211,8 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
             ".venv/bin/python -m playwright install chromium"
         ) from exc
 
-    args.profile_dir.mkdir(parents=True, exist_ok=True)
+    recoverable_errors = (PlaywrightError, CitelineStateError, OSError)
+    config.profile_dir.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
         launch_options: dict[str, Any] = {
             "accept_downloads": True,
@@ -173,116 +220,142 @@ def run_browser(args: argparse.Namespace, names: list[SearchName]) -> None:
             "args": ["--disable-gpu"],
             "viewport": {"width": DEFAULT_VIEWPORT_WIDTH, "height": DEFAULT_VIEWPORT_HEIGHT},
         }
-        if args.browser_channel:
-            launch_options["channel"] = args.browser_channel
-        context = playwright.chromium.launch_persistent_context(str(args.profile_dir), **launch_options)
-        page = context.pages[0] if context.pages else context.new_page()
+        if config.browser_channel:
+            launch_options["channel"] = config.browser_channel
+        context = None
         saved_downloads: list[Path] = []
-        args.download_dir.mkdir(parents=True, exist_ok=True)
-        if args.start_url:
-            page.goto(args.start_url, wait_until="domcontentloaded")
-
-        print(
-            "\nLog in if needed, open SiteTrove Query, and make sure the query builder is visible.",
-            file=sys.stderr,
-        )
-        input("Press Enter here when the Citeline query page is ready...")
-
-        if args.oncology_filter:
-            if not try_add_oncology_filter(page, args.timeout_ms, PlaywrightTimeoutError, PlaywrightError):
-                print(
-                    "\nCould not add the Oncology filter automatically. Please add "
-                    "TA/Disease/Patient Segment = Oncology in Citeline.",
-                    file=sys.stderr,
-                )
-                input("Press Enter here after the Oncology filter has been added...")
-            wait_for_loading_spinner_with_manual_fallback(
-                page,
-                SPINNER_APPEAR_TIMEOUT_MS,
-                SPINNER_GONE_TIMEOUT_MS,
-                args.timeout_ms,
-                "after Oncology filter selection",
+        config.download_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            context = playwright.chromium.launch_persistent_context(
+                str(config.profile_dir),
+                **launch_options,
             )
-            if has_oncology_filter(page, args.timeout_ms):
-                print("Detected Oncology filter in Citeline; skipping manual filter confirmation.", file=sys.stderr)
-            else:
-                print(
-                    "\nVerify the Citeline filters now. Expected: TA/Disease/Patient Segment = Oncology only.",
-                    file=sys.stderr,
-                )
-                input("Press Enter here when the filters are correct...")
-        else:
-            print("Oncology filter automation was skipped.", file=sys.stderr)
+            page = context.pages[0] if context.pages else context.new_page()
+            ui = CitelinePage(page, config.timeout_ms)
+            if config.start_url:
+                page.goto(config.start_url, wait_until="domcontentloaded")
 
-        run_browser_batches(page, args, names, saved_downloads)
-        report_saved_downloads(saved_downloads)
-        context.close()
+            print(
+                "\nLog in if needed, open SiteTrove Query, and make sure the query builder is visible.",
+                file=sys.stderr,
+            )
+            input("Press Enter here when the Citeline query page is ready...")
+
+            if config.oncology_filter:
+                try:
+                    ui.add_oncology_filter()
+                except PlaywrightError as exc:
+                    print(
+                        "\nCould not add the Oncology filter automatically. Please add "
+                        "TA/Disease/Patient Segment = Oncology in Citeline.",
+                        file=sys.stderr,
+                    )
+                    print(f"Reason: {exc}", file=sys.stderr)
+                    input("Press Enter here after the Oncology filter has been added...")
+                wait_for_loading_spinner_with_manual_fallback(
+                    ui,
+                    SPINNER_APPEAR_TIMEOUT_MS,
+                    SPINNER_GONE_TIMEOUT_MS,
+                    "after Oncology filter selection",
+                    LoadingSpinnerTimeoutError,
+                )
+                if ui.has_oncology_filter():
+                    print(
+                        "Detected Oncology filter in Citeline; skipping manual filter confirmation.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        "\nVerify the Citeline filters now. Expected: "
+                        "TA/Disease/Patient Segment = Oncology only.",
+                        file=sys.stderr,
+                    )
+                    input("Press Enter here when the filters are correct...")
+            else:
+                print("Oncology filter automation was skipped.", file=sys.stderr)
+
+            run_browser_batches(
+                ui,
+                config,
+                batches,
+                total_name_count,
+                saved_downloads,
+                recoverable_errors,
+                LoadingSpinnerTimeoutError,
+            )
+        finally:
+            report_saved_downloads(saved_downloads)
+            if context is not None:
+                context.close()
 
 
 def run_browser_batches(
-    page: Any,
-    args: argparse.Namespace,
-    names: list[SearchName],
+    ui: Any,
+    config: CitelineRunConfig,
+    batches: tuple[CitelineBatch, ...],
+    total_name_count: int,
     saved_downloads: list[Path],
+    recoverable_errors: tuple[type[Exception], ...],
+    spinner_timeout_error: type[Exception],
 ) -> None:
-    batches = selected_batches(names, args.batch_size, args.batch_start, args.batch_limit)
-    total_batches = math.ceil(len(names) / args.batch_size) if names else 0
+    total_batches = math.ceil(total_name_count / config.batch_size) if total_name_count else 0
     if not batches:
         raise ValueError("No Citeline batches were selected")
 
     print(
-        f"\nRunning {len(batches)} selected batch(es) of {args.batch_size} names "
-        f"from {len(names)} total names.",
+        f"\nRunning {len(batches)} selected batch(es) of {config.batch_size} names "
+        f"from {total_name_count} total names.",
         file=sys.stderr,
     )
-    ensure_query_panel_open(page, args.timeout_ms)
-    clear_investigator_name_set_with_manual_fallback(page, args.timeout_ms)
+    ensure_query_panel_open_with_manual_retry(ui, recoverable_errors)
+    clear_investigator_name_set_with_manual_fallback(ui, recoverable_errors)
     wait_for_loading_spinner_with_manual_fallback(
-        page,
+        ui,
         CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
         SPINNER_GONE_TIMEOUT_MS,
-        args.timeout_ms,
         "after clearing any pre-existing Investigator All Names group",
+        spinner_timeout_error,
     )
-    for batch_number, batch in batches:
-        first_name_index = (batch_number - 1) * args.batch_size + 1
-        last_name_index = first_name_index + len(batch) - 1
+    for batch in batches:
+        first_name_index = (batch.number - 1) * config.batch_size + 1
+        last_name_index = first_name_index + len(batch.names) - 1
         print(
-            f"\nBatch {batch_number}/{total_batches}: names {first_name_index}-{last_name_index} "
-            f"({len(batch)} names)",
+            f"\nBatch {batch.number}/{total_batches}: names {first_name_index}-{last_name_index} "
+            f"({len(batch.names)} names)",
             file=sys.stderr,
         )
-        select_investigator_all_names_with_manual_retry(page, args.timeout_ms)
-        bulk_upload_investigator_names_with_manual_fallback(page, batch, args.timeout_ms)
+        select_investigator_all_names_with_manual_retry(ui, recoverable_errors)
+        bulk_upload_investigator_names_with_manual_fallback(ui, batch.names, recoverable_errors)
         wait_for_loading_spinner_with_manual_fallback(
-            page,
+            ui,
             SPINNER_APPEAR_TIMEOUT_MS,
             SPINNER_GONE_TIMEOUT_MS,
-            args.timeout_ms,
             "after name entry",
+            spinner_timeout_error,
         )
 
         print(
-            f"Exporting this batch with all columns as {args.export_prefix}_{batch_number:03d}.xlsx.",
+            f"Exporting this batch with all columns as "
+            f"{config.export_prefix}_{batch.number:03d}.xlsx.",
             file=sys.stderr,
         )
         export_all_columns_with_manual_fallback(
-            page,
-            args.timeout_ms,
-            args.export_timeout_ms,
-            args.download_dir,
-            args.export_prefix,
-            batch_number,
+            ui,
+            config.export_timeout_ms,
+            config.download_dir,
+            config.export_prefix,
+            batch.number,
             saved_downloads,
+            recoverable_errors,
         )
 
-        clear_investigator_name_set_with_manual_fallback(page, args.timeout_ms)
+        clear_investigator_name_set_with_manual_fallback(ui, recoverable_errors)
         wait_for_loading_spinner_with_manual_fallback(
-            page,
+            ui,
             CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
             SPINNER_GONE_TIMEOUT_MS,
-            args.timeout_ms,
             "after clearing Investigator All Names",
+            spinner_timeout_error,
         )
 
     print(
@@ -293,179 +366,84 @@ def run_browser_batches(
     input("Press Enter here to close the Playwright browser session...")
 
 
-def try_add_oncology_filter(page: Any, timeout_ms: int, timeout_error: type[Exception], play_error: type[Exception]) -> bool:
-    """Best-effort Citeline Oncology filter setup with manual fallback.
-
-    These role/name selectors come from Playwright codegen on the live Citeline
-    investigator results page. Login remains manual; this starts from the
-    already authenticated/query-builder page.
-    """
-
+def ensure_query_panel_open_with_manual_retry(
+    ui: Any,
+    recoverable_errors: tuple[type[Exception], ...],
+) -> None:
     try:
-        page.get_by_role("button", name="TA / Disease / Patient Segment").click(timeout=timeout_ms)
-        page.get_by_role("button", name="Oncology", exact=True).click(timeout=timeout_ms)
-        return True
-    except (timeout_error, play_error, AttributeError):
-        return False
+        ui.ensure_query_panel_open()
+    except recoverable_errors as exc:
+        print("\nCould not open the Citeline query panel automatically.", file=sys.stderr)
+        print(f"Reason: {exc}", file=sys.stderr)
+        input("Open the Query panel, then press Enter here to verify it...")
+        ui.ensure_query_panel_open()
 
 
-def has_oncology_filter(page: Any, timeout_ms: int) -> bool:
+def select_investigator_all_names_with_manual_retry(
+    ui: Any,
+    recoverable_errors: tuple[type[Exception], ...],
+) -> None:
     try:
-        page.locator("span.value").filter(has_text=re.compile(r"^\s*Oncology\s*$")).first.wait_for(timeout=timeout_ms)
-        return True
-    except Exception:
-        return False
-
-
-def investigator_all_names_button(page: Any) -> Any:
-    return page.locator("button.text-filter-button").filter(has_text=re.compile(r"Investigator All Names")).first
-
-
-def investigator_all_names_input_panel(page: Any) -> Any:
-    return page.locator("span.user-import button.user-import-button")
-
-
-def wait_for_investigator_all_names_input_panel(page: Any, timeout_ms: int) -> None:
-    investigator_all_names_input_panel(page).first.wait_for(state="visible", timeout=timeout_ms)
-
-
-def ensure_query_panel_open(page: Any, timeout_ms: int) -> None:
-    button = investigator_all_names_button(page)
-    try:
-        button.wait_for(state="visible", timeout=min(timeout_ms, 1000))
-        return
-    except Exception:
-        pass
-
-    click_first_available(
-        page,
-        [
-            page.get_by_role("link", name=re.compile(r"^Query$", re.IGNORECASE)),
-            page.get_by_role("button", name=re.compile(r"^Query$", re.IGNORECASE)),
-            page.get_by_text(re.compile(r"^Query$", re.IGNORECASE)),
-        ],
-        timeout_ms,
-    )
-    button.wait_for(state="visible", timeout=timeout_ms)
-
-
-def select_investigator_all_names(page: Any, timeout_ms: int) -> None:
-    ensure_query_panel_open(page, timeout_ms)
-    button = investigator_all_names_button(page)
-    last_error: Exception | None = None
-    for click_action in (
-        lambda: button.click(timeout=timeout_ms),
-        lambda: button.click(timeout=timeout_ms, force=True),
-        lambda: button.evaluate("(element) => element.click()", timeout=timeout_ms),
-    ):
-        try:
-            click_action()
-            wait_for_investigator_all_names_input_panel(page, timeout_ms)
-            return
-        except Exception as exc:
-            last_error = exc
-    if last_error:
-        raise last_error
-    raise RuntimeError("Could not open Investigator All Names input panel")
-
-
-def select_investigator_all_names_with_manual_retry(page: Any, timeout_ms: int) -> None:
-    try:
-        select_investigator_all_names(page, timeout_ms)
-    except Exception as exc:
+        ui.open_investigator_all_names()
+    except recoverable_errors as exc:
         print("\nCould not open Investigator All Names automatically.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
         print(
-            "Open or position the Citeline query panel so Investigator All Names is usable, "
-            "then press Enter to retry.",
+            "Open the Citeline query panel and select Investigator All Names, "
+            "then press Enter to verify the bulk upload control.",
             file=sys.stderr,
         )
-        input("Press Enter to retry Investigator All Names...")
-        select_investigator_all_names(page, timeout_ms)
+        input("Press Enter here when Investigator All Names is open...")
+        ui.investigator_all_names_input_panel().wait_for(
+            state="visible",
+            timeout=ui.timeout_ms,
+        )
 
 
-def bulk_upload_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
-    text = bulk_upload_text(names)
-    wait_for_investigator_all_names_input_panel(page, timeout_ms)
-    click_first_available(
-        page,
-        [
-            page.locator("span.user-import button.user-import-button"),
-            page.locator("button.user-import-button"),
-            page.get_by_role("button", name=re.compile(r"upload|import", re.IGNORECASE)),
-        ],
-        timeout_ms,
-    )
-    textarea = page.locator("textarea[placeholder*='Keyword']").last
-    textarea.fill(text, timeout=timeout_ms)
-    contains = page.locator("input.mdl-radio__button[name='operator'][value='contains']").last
-    try:
-        contains.check(timeout=timeout_ms)
-    except Exception:
-        contains.click(timeout=timeout_ms, force=True)
-    click_first_available(
-        page,
-        [
-            page.locator("button.confirm").filter(has_text=re.compile(r"^Import$", re.IGNORECASE)),
-            page.get_by_role("button", name=re.compile(r"^Import$", re.IGNORECASE)),
-        ],
-        timeout_ms,
-    )
-    wait_for_uploaded_investigator_names(page, names, timeout_ms)
-
-
-def wait_for_uploaded_investigator_names(page: Any, names: list[SearchName], timeout_ms: int) -> None:
+def bulk_upload_investigator_names_with_manual_fallback(
+    ui: Any,
+    names: tuple[SearchName, ...],
+    recoverable_errors: tuple[type[Exception], ...],
+) -> None:
     if not names:
-        raise ValueError("Cannot verify an empty Investigator All Names upload")
-    page.locator('[data-testid="query-panel-filter"]').filter(has_text=names[0].name).first.wait_for(timeout=timeout_ms)
-
-
-def bulk_upload_investigator_names_with_manual_fallback(page: Any, names: list[SearchName], timeout_ms: int) -> None:
+        raise ValueError("Cannot upload an empty Investigator All Names batch")
     try:
         print(f"Bulk uploading {len(names)} Investigator All Names terms...", file=sys.stderr)
-        bulk_upload_investigator_names(page, names, timeout_ms)
+        ui.upload_investigator_names(bulk_upload_text(names), names[0].name)
         print(f"  bulk uploaded {len(names)} names", file=sys.stderr)
-    except Exception as exc:
+    except recoverable_errors as exc:
         print("\nAutomatic bulk upload failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
         print("Import this batch manually in the browser, then continue.", file=sys.stderr)
         input("Press Enter here after the names have been imported...")
-        wait_for_uploaded_investigator_names(page, names, timeout_ms)
-
-
-def wait_for_loading_spinner(page: Any, appear_timeout_ms: int, gone_timeout_ms: int, context: str) -> None:
-    spinner = page.locator("div.mdl-spinner__circle:visible").first
-    try:
-        spinner.wait_for(state="visible", timeout=appear_timeout_ms)
-        print(f"Detected Citeline loading spinner {context}; waiting for it to disappear...", file=sys.stderr)
-    except Exception:
-        print(
-            f"No visible Citeline loading spinner detected {context} "
-            f"within {appear_timeout_ms / 1000:g}s; continuing.",
-            file=sys.stderr,
-        )
-        return
-    try:
-        spinner.wait_for(state="hidden", timeout=gone_timeout_ms)
-        print("Citeline loading spinner disappeared.", file=sys.stderr)
-    except Exception as exc:
-        raise LoadingSpinnerTimeoutError(
-            f"Citeline loading spinner did not disappear {context} "
-            f"within {gone_timeout_ms / 1000:g}s"
-        ) from exc
+        ui.wait_for_uploaded_investigator_names(names[0].name)
 
 
 def wait_for_loading_spinner_with_manual_fallback(
-    page: Any,
+    ui: Any,
     appear_timeout_ms: int,
     gone_timeout_ms: int,
-    verification_timeout_ms: int,
     context: str,
+    spinner_timeout_error: type[Exception],
 ) -> None:
     try:
-        wait_for_loading_spinner(page, appear_timeout_ms, gone_timeout_ms, context)
-        return
-    except LoadingSpinnerTimeoutError as exc:
+        spinner_detected = ui.wait_for_loading_spinner(
+            appear_timeout_ms,
+            gone_timeout_ms,
+            context,
+        )
+        if spinner_detected:
+            print(
+                f"Citeline loading spinner {context} disappeared.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"No visible Citeline loading spinner detected {context} "
+                f"within {appear_timeout_ms / 1000:g}s; continuing.",
+                file=sys.stderr,
+            )
+    except spinner_timeout_error as exc:
         print(f"\n{exc}.", file=sys.stderr)
         print(
             "Do not continue while Citeline is still loading. Wait for the spinner to clear; "
@@ -473,156 +451,25 @@ def wait_for_loading_spinner_with_manual_fallback(
             file=sys.stderr,
         )
         input("Press Enter here after the Citeline spinner has cleared...")
-
-    spinner = page.locator("div.mdl-spinner__circle:visible").first
-    try:
-        spinner.wait_for(state="hidden", timeout=verification_timeout_ms)
-    except Exception as exc:
-        raise LoadingSpinnerTimeoutError(
-            f"Citeline loading spinner is still visible {context}; stopping before the next action"
-        ) from exc
-
-
-def click_first_available(page: Any, candidates: list[Any], timeout_ms: int) -> None:
-    last_error: Exception | None = None
-    for locator in candidates:
-        try:
-            locator.click(timeout=timeout_ms)
-            return
-        except Exception as exc:
-            last_error = exc
-        try:
-            locator.click(timeout=timeout_ms, force=True)
-            return
-        except Exception as exc:
-            last_error = exc
-    if last_error:
-        raise last_error
-    raise RuntimeError("No click candidates were provided")
-
-
-def choose_export_all_columns(page: Any, timeout_ms: int) -> None:
-    selector = "input.mdl-radio__button[name='exportColumnOptions'][value='allColumns']"
-    radio = page.locator(selector).last
-    quick_timeout_ms = min(timeout_ms, 2000)
-    last_error: Exception | None = None
-
-    def continue_is_enabled() -> bool:
-        try:
-            return export_continue_button(page).is_enabled(timeout=500)
-        except Exception:
-            return False
-
-    attempts = [
-        (
-            "native label click",
-            lambda: radio.evaluate(
-                """(element) => {
-                    const label = element.closest("label")
-                        || Array.from(document.querySelectorAll("label")).find((candidate) => candidate.htmlFor === element.id);
-                    if (label) {
-                        label.click();
-                    } else {
-                        element.click();
-                    }
-                }""",
-                timeout=quick_timeout_ms,
-            ),
-        ),
-        (
-            "labeled control click",
-            lambda: page.get_by_label(re.compile(r"^all columns$", re.IGNORECASE)).click(timeout=quick_timeout_ms),
-        ),
-        (
-            "text click",
-            lambda: page.get_by_text(re.compile(r"^all columns$", re.IGNORECASE)).click(timeout=quick_timeout_ms),
-        ),
-        ("radio check", lambda: radio.check(timeout=quick_timeout_ms)),
-        (
-            "role check",
-            lambda: page.get_by_role("radio", name=re.compile(r"^all columns$", re.IGNORECASE)).check(
-                timeout=quick_timeout_ms
-            ),
-        ),
-    ]
-    for _description, action in attempts:
-        try:
-            action()
-            if continue_is_enabled():
-                return
-        except Exception as exc:
-            last_error = exc
-
-    try:
-        radio.check(timeout=timeout_ms)
-        return
-    except Exception as exc:
-        last_error = exc
-    if last_error:
-        raise last_error
-    raise RuntimeError("Could not select All Columns in the Citeline export dialog")
-
-
-def export_continue_button(page: Any) -> Any:
-    return page.locator("button.confirm").filter(has_text=re.compile(r"^Continue$", re.IGNORECASE)).last
-
-
-def wait_for_export_continue_enabled(page: Any, timeout_ms: int) -> None:
-    button = export_continue_button(page)
-    button.wait_for(state="visible", timeout=timeout_ms)
-    deadline = time.monotonic() + (timeout_ms / 1000)
-    while time.monotonic() < deadline:
-        try:
-            if button.is_enabled(timeout=1000):
-                return
-        except Exception:
-            pass
-        time.sleep(0.25)
-    raise RuntimeError("Citeline export Continue button did not become enabled after selecting All Columns")
-
-
-def auto_export_all_columns(page: Any, timeout_ms: int, export_timeout_ms: int) -> Any:
-    click_first_available(
-        page,
-        [
-            page.locator("div.ResultsTableExport-component__wrapper button.export-button"),
-            page.locator("button.export-button"),
-            page.get_by_role("button", name=re.compile(r"\bexport\b", re.IGNORECASE)),
-            page.get_by_text(re.compile(r"\bexport\b", re.IGNORECASE)),
-        ],
-        timeout_ms,
-    )
-    choose_export_all_columns(page, timeout_ms)
-    wait_for_export_continue_enabled(page, timeout_ms)
-    with page.expect_download(timeout=export_timeout_ms) as download_info:
-        click_first_available(
-            page,
-            [
-                export_continue_button(page),
-                page.get_by_role("button", name=re.compile(r"^continue$", re.IGNORECASE)),
-                page.get_by_text(re.compile(r"^continue$", re.IGNORECASE)),
-            ],
-            timeout_ms,
-        )
-    return download_info.value
+        ui.verify_loading_spinner_gone(context)
 
 
 def export_all_columns_with_manual_fallback(
-    page: Any,
-    timeout_ms: int,
+    ui: Any,
     export_timeout_ms: int,
     download_dir: Path,
     export_prefix: str,
     batch_number: int,
     saved_downloads: list[Path],
+    recoverable_errors: tuple[type[Exception], ...],
 ) -> Path:
     try:
         print("Attempting automatic Citeline export with all columns...", file=sys.stderr)
-        download = auto_export_all_columns(page, timeout_ms, export_timeout_ms)
+        download = ui.export_all_columns(export_timeout_ms)
         target = save_batch_download(download, download_dir, export_prefix, batch_number, saved_downloads)
         print("Citeline export download was saved.", file=sys.stderr)
         return target
-    except Exception as exc:
+    except recoverable_errors as exc:
         print("\nAutomatic Citeline export failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
         print(
@@ -631,75 +478,35 @@ def export_all_columns_with_manual_fallback(
         )
 
     try:
-        with page.expect_download(timeout=export_timeout_ms) as download_info:
-            input("Press Enter here after this batch export has downloaded...")
+        download = ui.capture_manual_download(
+            lambda: input("Press Enter here after this batch export has downloaded..."),
+            export_timeout_ms,
+        )
         return save_batch_download(
-            download_info.value,
+            download,
             download_dir,
             export_prefix,
             batch_number,
             saved_downloads,
         )
-    except Exception as exc:
+    except recoverable_errors as exc:
         raise RuntimeError(f"Manual Citeline export was not captured and saved: {exc}") from exc
 
 
-def clear_investigator_name_set(page: Any, timeout_ms: int) -> None:
-    groups = page.locator('[data-testid="query-panel-group"]').filter(has_text=re.compile("Investigator All Names"))
-    if groups.count() == 0:
-        return
-    last_error: Exception | None = None
-    for _ in range(2):
-        target = groups.last
-        try:
-            click_first_available(
-                page,
-                [
-                    target.locator('button.group-remove[title="Remove group"]').last,
-                    target.locator('button.group-remove').last,
-                    target.get_by_role("button", name=re.compile(r"close|clear|remove|delete", re.IGNORECASE)),
-                    target.locator('[aria-label*="Close" i]').last,
-                    target.locator('[aria-label*="Remove" i]').last,
-                    target.locator('[aria-label*="Delete" i]').last,
-                    target.locator('button').last,
-                ],
-                timeout_ms,
-            )
-        except Exception as exc:
-            last_error = exc
-        if wait_for_investigator_group_removed(groups, timeout_ms):
-            return
-    if last_error:
-        raise RuntimeError(f"Investigator All Names filter was still present after clear attempts: {last_error}")
-    raise RuntimeError("Investigator All Names filter was still present after clear attempts")
-
-
-def wait_for_investigator_group_removed(groups: Any, timeout_ms: int) -> bool:
-    deadline = time.monotonic() + (timeout_ms / 1000)
-    while time.monotonic() < deadline:
-        try:
-            if groups.count() == 0:
-                return True
-        except Exception:
-            return False
-        time.sleep(0.25)
-    return False
-
-
-def clear_investigator_name_set_with_manual_fallback(page: Any, timeout_ms: int) -> None:
+def clear_investigator_name_set_with_manual_fallback(
+    ui: Any,
+    recoverable_errors: tuple[type[Exception], ...],
+) -> None:
     try:
         print("Attempting to clear the Investigator All Names set...", file=sys.stderr)
-        clear_investigator_name_set(page, timeout_ms)
+        ui.clear_investigator_name_set()
         print("Investigator All Names set cleared.", file=sys.stderr)
-    except Exception as exc:
+    except recoverable_errors as exc:
         print("\nAutomatic Investigator All Names clear failed.", file=sys.stderr)
         print(f"Reason: {exc}", file=sys.stderr)
         print("Remove the Investigator All Names set manually, leaving Oncology in place.", file=sys.stderr)
         input("Press Enter here when the query is ready for the next batch...")
-        groups = page.locator('[data-testid="query-panel-group"]').filter(
-            has_text=re.compile("Investigator All Names")
-        )
-        if not wait_for_investigator_group_removed(groups, timeout_ms):
+        if not ui.wait_for_investigator_group_removed():
             raise RuntimeError("Investigator All Names set is still present after manual clear")
 
 
@@ -811,12 +618,12 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        resolve_runtime_args(args)
+        config = run_config_from_args(args)
         names = read_early_report_names(args.early_report, args.alias_file, not args.no_aliases)
         if args.max_names is not None:
             names = names[: args.max_names]
-        selected = selected_batches(names, args.batch_size, args.batch_start, args.batch_limit)
-        if not args.dry_run and not selected:
+        batches = build_batch_plan(names, args.batch_size, args.batch_start, args.batch_limit)
+        if not args.dry_run and not batches:
             raise ValueError(
                 f"No Citeline batches selected from {len(names)} prepared names; "
                 "check --batch-start and the early report"
@@ -831,7 +638,7 @@ def main() -> int:
             for item in names:
                 print(item.name)
             return 0
-        run_browser(args, names)
+        run_browser(config, batches, len(names))
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

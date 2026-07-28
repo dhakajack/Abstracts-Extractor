@@ -28,6 +28,7 @@ Core downstream tools:
 - `tools/title_llm_drug_discovery.py`: LLM-assisted title drug discovery and title annotations.
 - `tools/early_author_report.py`: early-development first-author outreach workbook.
 - `tools/citeline_query_builder.py`: helper for Citeline investigator search setup.
+- `tools/citeline_browser.py`: direct SiteTrove Playwright actions used by the Citeline helper.
 - `tools/citeline_merge_emails.py`: Citeline email merge using generic investigator matching.
 - `tools/investigator_matcher.py`: reusable name/location/institution matcher.
 - `tools/outlook_mail_merge.py`: Outlook draft/send workflow with tracking.
@@ -363,14 +364,28 @@ For a slower Citeline session, resume, or smoke test, use the focused overrides:
   --download-dir data/citeline/esmo_all_collected_downloads
 ```
 
-Citeline sometimes leaves the Investigator All Names input subpanel closed
-after a batch transition; the helper clicks that subpanel button and verifies
-the bulk upload control is visible before importing names.
+Citeline sometimes leaves either the full filter panel or the Investigator All
+Names input subpanel closed after a batch transition. If the full panel is
+collapsed, the helper expands it through the scoped
+`data-testid="tooltipToggleButton"` toggle, then clicks the named filter button
+and verifies the bulk upload control is visible before importing names.
+After a completed batch is cleared, Citeline may collapse that input subpanel
+asynchronously. If the first direct click does not leave the bulk upload panel
+visible, the helper retries the same named filter button once after the normal
+selector timeout. This retains the useful retry from the earlier workflow
+without its forced or JavaScript click fallbacks.
 After selecting the Oncology filter, the helper waits for Citeline's visible
 loading spinner to appear and disappear before checking the filter chip; it
 also waits for the spinner after each bulk upload before exporting.
+After clicking Export, it locates the All Columns input by its stable
+`name="exportColumnOptions"` and `value="allColumns"` attributes. Because
+Citeline visually hides that native MDL radio input, the helper clicks its
+visible associated label and verifies that the input is selected before
+clicking Continue.
 The helper still falls back to prompts if Citeline blocks the Export, Continue,
-bulk upload, or clear-set click.
+bulk upload, or clear-set click. Browser actions use one confirmed DOM selector
+and verify the resulting page state; selector failures go to supervised manual
+recovery rather than forced, JavaScript, or generic fallback clicks.
 An export is not considered complete until its Playwright download has been
 saved successfully to `--download-dir`; save failures enter the manual export
 fallback instead of clearing the current investigator set.

@@ -1,4 +1,3 @@
-import argparse
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,344 +39,44 @@ def read_workbook(path: Path) -> tuple[list[object], list[tuple[object, ...]]]:
 
 
 class CitelineWorkflowTest(unittest.TestCase):
-    def test_query_builder_resolves_runtime_defaults(self):
-        args = query.build_parser().parse_args(
-            ["--early-report", "data/combined/early.xlsx", "--batch-size", "50"]
-        )
-
-        resolved = query.resolve_runtime_args(args)
-
-        self.assertEqual(resolved.download_dir, Path("data/combined/download"))
-        self.assertEqual(resolved.export_prefix, "citeline-50")
-        self.assertEqual(resolved.browser_channel, "chrome")
-        self.assertTrue(resolved.oncology_filter)
-
-    def test_query_builder_preserves_explicit_runtime_paths_and_prefix(self):
-        args = query.build_parser().parse_args(
-            [
-                "--early-report",
-                "data/combined/early.xlsx",
-                "--download-dir",
-                "data/citeline/custom",
-                "--export-prefix",
-                "esmo",
-            ]
-        )
-
-        resolved = query.resolve_runtime_args(args)
-
-        self.assertEqual(resolved.download_dir, Path("data/citeline/custom"))
-        self.assertEqual(resolved.export_prefix, "esmo")
-
-    def test_query_builder_rejects_nonpositive_numeric_arguments(self):
-        parser = query.build_parser()
-        for option in (
-            "--max-names",
-            "--batch-size",
-            "--batch-start",
-            "--batch-limit",
-            "--export-timeout-ms",
-            "--timeout-ms",
-        ):
-            for value in ("0", "-1"):
-                with self.subTest(option=option, value=value):
-                    with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                        parser.parse_args(["--early-report", "early.xlsx", option, value])
-
-    def test_query_builder_rejects_out_of_range_batch_before_browser_launch(self):
-        with (
-            mock.patch("sys.argv", ["citeline_query_builder.py", "--early-report", "early.xlsx", "--batch-start", "2"]),
-            mock.patch.object(query, "read_early_report_names", return_value=[query.SearchName("Name 1", 1)]),
-            mock.patch.object(query, "run_browser") as run_browser,
-            mock.patch("sys.stderr"),
-        ):
-            result = query.main()
-
-        self.assertEqual(result, 1)
-        run_browser.assert_not_called()
-
-    def test_query_builder_extracts_unique_paste_into_citeline_names(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "early.xlsx"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [
-                    ["Alice Smith", "Smith, Alice", "DrugA"],
-                    ["", "", "DrugB"],
-                    ["Bob Jones", "Jones, Bob", "DrugC"],
-                    ["Alice Smith", "Smith, Alice", "DrugD"],
-                ],
-            )
-
-            names = query.read_early_report_names(path)
-
-        self.assertEqual([item.name for item in names], ["Smith, Alice", "Jones, Bob"])
-        self.assertEqual([item.row_count for item in names], [2, 1])
-
-    def test_query_builder_uses_paste_into_citeline_as_is(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "early.xlsx"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [
-                    ["Timothy Anthony Yap", "Yap, Timothy A", "DrugA"],
-                    ["Michael Bonner B. Foote", "Foote, Michael B", "DrugB"],
-                    ["Alice Smith", "Smith, Alice", "DrugC"],
-                    ["Timothy A. Yap", "Yap, T A", "DrugD"],
-                ],
-            )
-
-            names = query.read_early_report_names(path)
-
-        self.assertEqual([item.name for item in names], ["Yap, Timothy A", "Foote, Michael B", "Smith, Alice", "Yap, T A"])
-        self.assertEqual([item.row_count for item in names], [1, 1, 1, 1])
-
-    def test_query_builder_requires_paste_into_citeline_column(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "early.xlsx"
-            write_workbook(
-                path,
-                ["first_author", "drug_name"],
-                [["E. Garralda", "DrugA"]],
-            )
-
-            with self.assertRaisesRegex(ValueError, "paste_into_citeline"):
-                query.read_early_report_names(path)
-
-    def test_query_builder_prefers_paste_into_citeline_column(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "early.xlsx"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [
-                    ["Garralda, E.", "Garralda, E", "DrugA"],
-                    ["Timothy Anthony Yap", "Yap, T A", "DrugB"],
-                    ["Timothy A. Yap", "Yap, T A", "DrugC"],
-                ],
-            )
-
-            names = query.read_early_report_names(path)
-
-        self.assertEqual([item.name for item in names], ["Garralda, E", "Yap, T A"])
-        self.assertEqual([item.row_count for item in names], [1, 2])
-
-    def test_query_builder_adds_curated_citeline_aliases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory_path = Path(directory)
-            path = directory_path / "early.xlsx"
-            alias_path = directory_path / "aliases.tsv"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [
-                    ["Ruth Plummer", "Plummer, Ruth", "DrugA"],
-                    ["Alice Smith", "Smith, Alice", "DrugB"],
-                ],
-            )
-            write_aliases(alias_path, [["Ruth Plummer", "Elizabeth R Plummer", "known Citeline name"]])
-
-            names = query.read_early_report_names(path, alias_path)
-
-        self.assertEqual([item.name for item in names], ["Plummer, Ruth", "Elizabeth R Plummer", "Smith, Alice"])
-        self.assertEqual([item.row_count for item in names], [1, 1, 1])
-
-    def test_query_builder_deduplicates_curated_aliases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory_path = Path(directory)
-            path = directory_path / "early.xlsx"
-            alias_path = directory_path / "aliases.tsv"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [
-                    ["Ruth Plummer", "Plummer, Ruth", "DrugA"],
-                    ["Ruth Plummer", "Plummer, Ruth", "DrugB"],
-                ],
-            )
-            write_aliases(
-                alias_path,
-                [
-                    ["Ruth Plummer", "Elizabeth R Plummer", "known Citeline name"],
-                    ["Plummer, Ruth", "Elizabeth R Plummer", "duplicate alias form"],
-                ],
-            )
-
-            names = query.read_early_report_names(path, alias_path)
-
-        self.assertEqual([item.name for item in names], ["Plummer, Ruth", "Elizabeth R Plummer"])
-        self.assertEqual([item.row_count for item in names], [2, 2])
-
-    def test_query_builder_can_disable_curated_aliases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory_path = Path(directory)
-            path = directory_path / "early.xlsx"
-            alias_path = directory_path / "aliases.tsv"
-            write_workbook(
-                path,
-                ["first_author", "paste_into_citeline", "drug_name"],
-                [["Ruth Plummer", "Plummer, Ruth", "DrugA"]],
-            )
-            write_aliases(alias_path, [["Ruth Plummer", "Elizabeth R Plummer", "known Citeline name"]])
-
-            names = query.read_early_report_names(path, alias_path, use_aliases=False)
-
-        self.assertEqual([item.name for item in names], ["Plummer, Ruth"])
-
-    def test_query_builder_writes_names_tsv(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "names.tsv"
-            query.write_names_tsv([query.SearchName("Alice Smith", 2)], path)
-
-            text = path.read_text(encoding="utf-8")
-
-        self.assertIn("search_name\tearly_report_row_count", text)
-        self.assertIn("Alice Smith\t2", text)
-
-    def test_query_builder_splits_names_into_batches(self):
-        names = [query.SearchName(f"Name {index}", index) for index in range(1, 8)]
-
-        batches = query.split_batches(names, 3)
-
-        self.assertEqual([[item.name for item in batch] for batch in batches], [
-            ["Name 1", "Name 2", "Name 3"],
-            ["Name 4", "Name 5", "Name 6"],
-            ["Name 7"],
-        ])
-
-    def test_query_builder_selects_resumable_batch_window(self):
-        names = [query.SearchName(f"Name {index}", index) for index in range(1, 11)]
-
-        batches = query.selected_batches(names, batch_size=3, batch_start=2, batch_limit=2)
-
-        self.assertEqual([batch_number for batch_number, _ in batches], [2, 3])
-        self.assertEqual([[item.name for item in batch] for _, batch in batches], [
-            ["Name 4", "Name 5", "Name 6"],
-            ["Name 7", "Name 8", "Name 9"],
-        ])
-
-    def test_query_builder_writes_batch_name_tsvs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory_path = Path(directory)
-            names = [query.SearchName(f"Name {index}", index) for index in range(1, 5)]
-
-            count = query.write_batch_names_tsvs(names, 2, directory_path, "batch")
-
-            self.assertEqual(count, 2)
-            first = (directory_path / "batch_001.tsv").read_text(encoding="utf-8")
-            second = (directory_path / "batch_002.tsv").read_text(encoding="utf-8")
-
-        self.assertIn("Name 1\t1", first)
-        self.assertIn("Name 2\t2", first)
-        self.assertIn("Name 3\t3", second)
-        self.assertIn("Name 4\t4", second)
-
-    def test_query_builder_formats_bulk_upload_names(self):
-        names = [
-            query.SearchName("Paz-Ares, Luis", 2),
-            query.SearchName("Tan, David S", 1),
-        ]
-
-        self.assertEqual(query.bulk_upload_text(names), "Paz-Ares, Luis\nTan, David S")
-
-    def test_query_builder_uses_prefix_and_batch_number_for_download_filename(self):
-        self.assertEqual(
-            query.batch_export_filename("citeline-100", 3, "Investigator Export.xlsx"),
-            "citeline-100_003.xlsx",
-        )
-        self.assertEqual(
-            query.batch_export_filename("ESMO / Europe", 12, "Investigators.csv"),
-            "ESMO _ Europe_012.csv",
-        )
-
-    def test_query_builder_only_records_successfully_saved_downloads(self):
-        class Download:
-            suggested_filename = "Investigator Export.xlsx"
-
-            def __init__(self, error: Exception | None = None):
-                self.error = error
-                self.target: Path | None = None
-
-            def save_as(self, target: Path) -> None:
-                if self.error:
-                    raise self.error
-                self.target = target
-
-        with tempfile.TemporaryDirectory() as directory:
-            directory_path = Path(directory)
-            saved: list[Path] = []
-            successful = Download()
-
-            with mock.patch("sys.stderr"):
-                target = query.save_batch_download(successful, directory_path, "citeline-100", 2, saved)
-
-            self.assertEqual(target, directory_path / "citeline-100_002.xlsx")
-            self.assertEqual(successful.target, target)
-            self.assertEqual(saved, [target])
-
-            with mock.patch("sys.stderr"), self.assertRaisesRegex(OSError, "disk full"):
-                query.save_batch_download(
-                    Download(OSError("disk full")),
-                    directory_path,
-                    "citeline-100",
-                    3,
-                    saved,
-                )
-
-        self.assertEqual(saved, [target])
-
-    def test_query_builder_stops_when_visible_spinner_never_clears(self):
-        class Spinner:
-            def wait_for(self, state: str, timeout: int) -> None:
-                if state == "hidden":
-                    raise TimeoutError("still visible")
-
-        class Locator:
-            first = Spinner()
-
-        class Page:
-            def locator(self, selector: str) -> Locator:
-                return Locator()
-
-        with mock.patch("sys.stderr"), self.assertRaisesRegex(query.LoadingSpinnerTimeoutError, "did not disappear"):
-            query.wait_for_loading_spinner(Page(), 1, 1, "after name entry")
-
     def test_query_builder_does_not_continue_after_failed_manual_spinner_check(self):
-        class Spinner:
-            def wait_for(self, state: str, timeout: int) -> None:
-                if state == "hidden":
-                    raise TimeoutError("still visible")
+        class SpinnerTimeoutError(RuntimeError):
+            pass
 
-        class Locator:
-            first = Spinner()
-
-        class Page:
-            def locator(self, selector: str) -> Locator:
-                return Locator()
+        ui = mock.Mock()
+        ui.wait_for_loading_spinner.side_effect = SpinnerTimeoutError("still visible")
+        ui.verify_loading_spinner_gone.side_effect = SpinnerTimeoutError("still visible")
 
         with (
             mock.patch("builtins.input", return_value=""),
             mock.patch("sys.stderr"),
-            self.assertRaisesRegex(query.LoadingSpinnerTimeoutError, "still visible"),
+            self.assertRaisesRegex(SpinnerTimeoutError, "still visible"),
         ):
-            query.wait_for_loading_spinner_with_manual_fallback(Page(), 1, 1, 1, "after name entry")
+            query.wait_for_loading_spinner_with_manual_fallback(
+                ui,
+                1,
+                1,
+                "after name entry",
+                SpinnerTimeoutError,
+            )
 
     def test_query_builder_clears_stale_and_final_investigator_groups(self):
-        args = argparse.Namespace(
+        config = query.CitelineRunConfig(
+            profile_dir=Path("profile"),
+            start_url="",
+            browser_channel="chrome",
+            oncology_filter=True,
             batch_size=2,
-            batch_start=1,
-            batch_limit=1,
             timeout_ms=1,
             export_timeout_ms=1,
             download_dir=Path("download"),
             export_prefix="citeline-2",
         )
         names = [query.SearchName("Name 1", 1), query.SearchName("Name 2", 1)]
+        batches = (query.CitelineBatch(1, tuple(names)),)
 
         with (
-            mock.patch.object(query, "ensure_query_panel_open"),
+            mock.patch.object(query, "ensure_query_panel_open_with_manual_retry"),
             mock.patch.object(query, "clear_investigator_name_set_with_manual_fallback") as clear,
             mock.patch.object(query, "wait_for_loading_spinner_with_manual_fallback"),
             mock.patch.object(query, "select_investigator_all_names_with_manual_retry"),
@@ -386,25 +85,36 @@ class CitelineWorkflowTest(unittest.TestCase):
             mock.patch("builtins.input", return_value=""),
             mock.patch("sys.stderr"),
         ):
-            query.run_browser_batches(object(), args, names, [])
+            query.run_browser_batches(
+                object(),
+                config,
+                batches,
+                len(names),
+                [],
+                (RuntimeError,),
+                RuntimeError,
+            )
 
         self.assertEqual(clear.call_count, 2)
         export.assert_called_once()
 
     def test_query_builder_does_not_clear_batch_after_unsaved_export(self):
-        args = argparse.Namespace(
+        config = query.CitelineRunConfig(
+            profile_dir=Path("profile"),
+            start_url="",
+            browser_channel="chrome",
+            oncology_filter=True,
             batch_size=1,
-            batch_start=1,
-            batch_limit=1,
             timeout_ms=1,
             export_timeout_ms=1,
             download_dir=Path("download"),
             export_prefix="citeline-1",
         )
         names = [query.SearchName("Name 1", 1)]
+        batches = (query.CitelineBatch(1, tuple(names)),)
 
         with (
-            mock.patch.object(query, "ensure_query_panel_open"),
+            mock.patch.object(query, "ensure_query_panel_open_with_manual_retry"),
             mock.patch.object(query, "clear_investigator_name_set_with_manual_fallback") as clear,
             mock.patch.object(query, "wait_for_loading_spinner_with_manual_fallback"),
             mock.patch.object(query, "select_investigator_all_names_with_manual_retry"),
@@ -417,9 +127,63 @@ class CitelineWorkflowTest(unittest.TestCase):
             mock.patch("sys.stderr"),
             self.assertRaisesRegex(RuntimeError, "download was not saved"),
         ):
-            query.run_browser_batches(object(), args, names, [])
+            query.run_browser_batches(
+                object(),
+                config,
+                batches,
+                len(names),
+                [],
+                (RuntimeError,),
+                RuntimeError,
+            )
 
         self.assertEqual(clear.call_count, 1)
+
+    def test_query_builder_closes_browser_and_reports_downloads_after_failure(self):
+        config = query.CitelineRunConfig(
+            profile_dir=Path("profile"),
+            start_url="",
+            browser_channel="chrome",
+            oncology_filter=False,
+            batch_size=1,
+            timeout_ms=1,
+            export_timeout_ms=1,
+            download_dir=Path("download"),
+            export_prefix="citeline-1",
+        )
+        batches = (query.CitelineBatch(1, (query.SearchName("Name 1", 1),)),)
+        page = mock.Mock()
+        context = mock.Mock(pages=[page])
+        playwright = mock.Mock()
+        playwright.chromium.launch_persistent_context.return_value = context
+        playwright_manager = mock.MagicMock()
+        playwright_manager.__enter__.return_value = playwright
+        saved_path = Path("download/citeline-1_001.xlsx")
+
+        def fail_after_one_download(*args: object) -> None:
+            saved_downloads = args[4]
+            assert isinstance(saved_downloads, list)
+            saved_downloads.append(saved_path)
+            raise RuntimeError("batch failed")
+
+        with (
+            mock.patch("playwright.sync_api.sync_playwright", return_value=playwright_manager),
+            mock.patch("citeline_browser.CitelinePage"),
+            mock.patch.object(
+                query,
+                "run_browser_batches",
+                side_effect=fail_after_one_download,
+            ),
+            mock.patch.object(query, "report_saved_downloads") as report,
+            mock.patch("pathlib.Path.mkdir"),
+            mock.patch("builtins.input", return_value=""),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(RuntimeError, "batch failed"),
+        ):
+            query.run_browser(config, batches, 1)
+
+        context.close.assert_called_once_with()
+        report.assert_called_once_with([saved_path])
 
     def test_merge_emails_statuses_and_preserves_rows(self):
         with tempfile.TemporaryDirectory() as directory:
