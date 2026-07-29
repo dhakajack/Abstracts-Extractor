@@ -417,6 +417,21 @@ to paste names into a text area. In the same window, select "Contains"
 for name matching. When the investigator list is populated, export it with
 all columns.
 
+To measure how long Citeline's Investigator All Names loading spinner takes to
+clear for a fixed 100-name upload, run the spinner probe:
+
+```bash
+.venv/bin/python tools/citeline_spinner_probe.py \
+  --early-report data/combined/esmo_all_collected_early_drug_authors.xlsx
+```
+
+The probe opens the same persistent Playwright browser profile, waits for you
+to confirm that the Citeline query builder is ready, then uploads the same
+100-name batch every 15 minutes until interrupted. Results are appended to
+`data/citeline/citeline_spinner_probe.tsv`. A five-minute spinner timeout is
+logged as a result; the script will not attempt the next upload while the
+spinner is still visible.
+
 Citeline search and export names are not fully consistent with meeting author
 strings. The early-author workbook includes a `paste_into_citeline` helper
 column that keeps surname punctuation such as apostrophes and hyphens, removes
