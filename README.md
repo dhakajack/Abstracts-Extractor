@@ -430,7 +430,9 @@ to confirm that the Citeline query builder is ready, then uploads the same
 100-name batch every 15 minutes until interrupted. Results are appended to
 `data/citeline/citeline_spinner_probe.tsv`. A five-minute spinner timeout is
 logged as a result; the script will not attempt the next upload while the
-spinner is still visible.
+spinner is still visible. If Citeline logs out or the upload controls disappear,
+the script logs one error row, rings the terminal bell, prompts you to log back
+in in the open browser, verifies the query page, and resumes.
 
 Citeline search and export names are not fully consistent with meeting author
 strings. The early-author workbook includes a `paste_into_citeline` helper

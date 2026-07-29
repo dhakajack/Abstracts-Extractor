@@ -264,6 +264,86 @@ class CitelineSpinnerProbeTest(unittest.TestCase):
         self.assertEqual(result.status, "clear_error")
         ui.open_investigator_all_names.assert_not_called()
 
+    def test_prompt_for_manual_recovery_alerts_and_verifies_page(self):
+        ui = mock.Mock()
+        input_func = mock.Mock(return_value="")
+
+        with mock.patch("sys.stderr"):
+            probe.prompt_for_manual_recovery(ui, "logged out", input_func)
+
+        input_func.assert_called_once()
+        ui.ensure_query_panel_open.assert_called_once_with()
+        ui.verify_loading_spinner_gone.assert_called_once_with("after manual recovery")
+
+    def test_prompt_for_manual_recovery_reprompts_until_page_verifies(self):
+        ui = mock.Mock()
+        ui.ensure_query_panel_open.side_effect = [RuntimeError("login page"), None]
+        input_func = mock.Mock(return_value="")
+
+        with mock.patch("sys.stderr"):
+            probe.prompt_for_manual_recovery(ui, "logged out", input_func)
+
+        self.assertEqual(input_func.call_count, 2)
+        self.assertEqual(ui.ensure_query_panel_open.call_count, 2)
+        ui.verify_loading_spinner_gone.assert_called_once_with("after manual recovery")
+
+    def test_run_loop_pauses_for_manual_recovery_after_upload_error(self):
+        config = probe.ProbeConfig(
+            profile_dir=Path("profile"),
+            log_out=Path("probe.tsv"),
+            start_url="",
+            browser_channel="chrome",
+            batch_size=1,
+            batch_start=1,
+            interval_seconds=900,
+            timeout_ms=8000,
+            spinner_appear_timeout_ms=15000,
+            spinner_timeout_ms=300000,
+        )
+        ui = mock.Mock()
+        upload_error = probe.ProbeResult(
+            "start",
+            "done",
+            "upload_error",
+            1,
+            1,
+            False,
+            None,
+            300,
+            "logged out",
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(probe, "run_probe_trial", side_effect=[upload_error, KeyboardInterrupt]),
+            mock.patch.object(probe, "prompt_for_manual_recovery") as recovery,
+            mock.patch.object(probe.time, "monotonic", side_effect=[100.0, 125.0, 125.0]),
+            mock.patch.object(probe.time, "sleep") as sleep,
+            mock.patch("sys.stderr"),
+        ):
+            config = probe.ProbeConfig(
+                profile_dir=config.profile_dir,
+                log_out=Path(directory) / "probe.tsv",
+                start_url=config.start_url,
+                browser_channel=config.browser_channel,
+                batch_size=config.batch_size,
+                batch_start=config.batch_start,
+                interval_seconds=config.interval_seconds,
+                timeout_ms=config.timeout_ms,
+                spinner_appear_timeout_ms=config.spinner_appear_timeout_ms,
+                spinner_timeout_ms=config.spinner_timeout_ms,
+            )
+            with self.assertRaises(KeyboardInterrupt):
+                probe.run_probe_loop(
+                    ui,
+                    [query.SearchName("Smith, Alice", 1)],
+                    config,
+                    SpinnerTimeoutError,
+                )
+
+        recovery.assert_called_once_with(ui, "logged out")
+        sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -295,6 +295,36 @@ def sleep_until_next_trial(
         sleep(remaining)
 
 
+def prompt_for_manual_recovery(
+    ui: Any,
+    reason: str,
+    input_func: Callable[[str], str] = input,
+) -> None:
+    while True:
+        print("\a", end="", file=sys.stderr, flush=True)
+        print(
+            "\nCiteline probe needs manual browser recovery.",
+            file=sys.stderr,
+        )
+        print(f"Reason: {reason}", file=sys.stderr)
+        print(
+            "Log back in if needed, open SiteTrove Query, and make sure the "
+            "query builder is visible.",
+            file=sys.stderr,
+        )
+        input_func("Press Enter here when the Citeline query page is ready to resume...")
+        try:
+            ui.ensure_query_panel_open()
+            ui.verify_loading_spinner_gone("after manual recovery")
+            return
+        except Exception as exc:
+            reason = f"Manual recovery verification failed: {exc}"
+
+
+def result_needs_manual_recovery(result: ProbeResult) -> bool:
+    return result.status in {"upload_error", "clear_error"}
+
+
 def run_probe_loop(
     ui: Any,
     names: Sequence[query.SearchName],
@@ -315,6 +345,10 @@ def run_probe_loop(
             f"elapsed={format_seconds(result.elapsed_seconds) or 'n/a'}s",
             file=sys.stderr,
         )
+        if result_needs_manual_recovery(result):
+            prompt_for_manual_recovery(ui, result.message)
+            next_start = time.monotonic()
+            continue
         next_start += config.interval_seconds
 
 
