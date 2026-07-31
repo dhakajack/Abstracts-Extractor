@@ -89,30 +89,34 @@ class CitelinePageTest(unittest.TestCase):
         page = mock.Mock()
         ui = browser.CitelinePage(page, 8000)
         investigator_button = mock.Mock()
+        expand_button = mock.Mock()
+        expand_button.wait_for.side_effect = browser.PlaywrightTimeoutError("already expanded")
+        expand_locator = mock.Mock()
+        expand_locator.filter.return_value.first = expand_button
 
-        with mock.patch.object(
-            ui,
-            "investigator_all_names_button",
-            return_value=investigator_button,
-        ):
+        page.locator.return_value = expand_locator
+        with mock.patch.object(ui, "investigator_all_names_button", return_value=investigator_button):
             ui.ensure_query_panel_open()
 
+        page.locator.assert_called_once_with("button.FilterWrapper__toggleButton")
+        expand_locator.filter.assert_called_once()
+        expand_button.click.assert_not_called()
         investigator_button.wait_for.assert_called_once_with(
             state="visible",
             timeout=1000,
         )
-        page.locator.assert_not_called()
 
     def test_query_panel_collapsed_clicks_scoped_toggle_and_verifies_open(self):
         page = mock.Mock()
         ui = browser.CitelinePage(page, 8000)
         investigator_button = mock.Mock()
-        investigator_button.wait_for.side_effect = [
-            browser.PlaywrightTimeoutError("panel closed"),
-            None,
-        ]
+        investigator_button.wait_for.side_effect = [browser.PlaywrightTimeoutError("panel closed"), None]
+        expand_button = mock.Mock()
+        expand_button.wait_for.side_effect = browser.PlaywrightTimeoutError("no hard-collapsed panel")
+        expand_locator = mock.Mock()
+        expand_locator.filter.return_value.first = expand_button
         toggle_button = mock.Mock()
-        page.locator.return_value = toggle_button
+        page.locator.side_effect = [expand_locator, toggle_button]
 
         with mock.patch.object(
             ui,
@@ -121,8 +125,12 @@ class CitelinePageTest(unittest.TestCase):
         ):
             ui.ensure_query_panel_open()
 
-        page.locator.assert_called_once_with(
-            '[data-testid="tooltipToggleButton"] button.FilterWrapper__toggleButton'
+        self.assertEqual(
+            page.locator.call_args_list,
+            [
+                mock.call("button.FilterWrapper__toggleButton"),
+                mock.call('[data-testid="tooltipToggleButton"] button.FilterWrapper__toggleButton'),
+            ],
         )
         toggle_button.click.assert_called_once_with(timeout=8000)
         self.assertEqual(
@@ -132,6 +140,21 @@ class CitelinePageTest(unittest.TestCase):
                 mock.call(state="visible", timeout=8000),
             ],
         )
+
+    def test_query_panel_hard_collapsed_clicks_keyboard_arrow_right(self):
+        page = mock.Mock()
+        ui = browser.CitelinePage(page, 8000)
+        expand_button = mock.Mock()
+        expand_locator = mock.Mock()
+        expand_locator.filter.return_value.first = expand_button
+        page.locator.return_value = expand_locator
+
+        ui.expand_query_panel_if_collapsed()
+
+        page.locator.assert_called_once_with("button.FilterWrapper__toggleButton")
+        expand_locator.filter.assert_called_once()
+        expand_button.wait_for.assert_called_once_with(state="visible", timeout=1000)
+        expand_button.click.assert_called_once_with(timeout=8000)
 
     def test_bulk_upload_uses_confirmed_direct_selectors(self):
         page = mock.Mock()

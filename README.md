@@ -426,13 +426,19 @@ clear for a fixed 100-name upload, run the spinner probe:
 ```
 
 The probe opens the same persistent Playwright browser profile, waits for you
-to confirm that the Citeline query builder is ready, then uploads the same
-100-name batch every 15 minutes until interrupted. Results are appended to
+to confirm that the Citeline query builder is ready, applies the Oncology topic
+area filter, then uploads the same 100-name batch every 15 minutes until
+interrupted. Results are appended to
 `data/citeline/citeline_spinner_probe.tsv`. A five-minute spinner timeout is
-logged as a result; the script will not attempt the next upload while the
-spinner is still visible. If Citeline logs out or the upload controls disappear,
-the script logs one error row, rings the terminal bell, prompts you to log back
-in in the open browser, verifies the query page, and resumes.
+logged as a result; at the next scheduled upload, the script reloads if the
+spinner is still visible, clears the current query groups, reapplies Oncology,
+and uploads again. If Citeline logs out or the upload controls
+disappear, the script logs the error, rings the terminal bell, and keeps trying
+a full query reset at later scheduled uploads. If you want the earlier
+supervised behavior, pass `--manual-recovery-prompt` to pause for console
+confirmation after upload or clear errors. After hard reloads, the probe also
+opens Citeline's collapsed filter panel by clicking the `keyboard_arrow_right`
+filter-wrapper toggle before using filter buttons.
 
 Citeline search and export names are not fully consistent with meeting author
 strings. The early-author workbook includes a `paste_into_citeline` helper

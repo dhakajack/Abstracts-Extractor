@@ -52,7 +52,20 @@ class CitelinePage:
     def investigator_all_names_input_panel(self) -> Any:
         return self.page.locator("span.user-import button.user-import-button").first
 
+    def expand_query_panel_if_collapsed(self) -> None:
+        expand_button = (
+            self.page.locator("button.FilterWrapper__toggleButton")
+            .filter(has_text=re.compile(r"keyboard_arrow_right"))
+            .first
+        )
+        try:
+            expand_button.wait_for(state="visible", timeout=min(self.timeout_ms, 1000))
+        except PlaywrightTimeoutError:
+            return
+        expand_button.click(timeout=self.timeout_ms)
+
     def ensure_query_panel_open(self) -> None:
+        self.expand_query_panel_if_collapsed()
         investigator_button = self.investigator_all_names_button()
         try:
             investigator_button.wait_for(state="visible", timeout=min(self.timeout_ms, 1000))

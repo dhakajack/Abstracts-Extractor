@@ -21,6 +21,7 @@ import citeline_query_builder as query
 DEFAULT_LOG_OUT = Path("data/citeline/citeline_spinner_probe.tsv")
 DEFAULT_INTERVAL_MINUTES = 15.0
 DEFAULT_SPINNER_APPEAR_TIMEOUT_MS = query.SPINNER_APPEAR_TIMEOUT_MS
+RESET_SETTLE_TIMEOUT_MS = 30000
 LOG_COLUMNS = (
     "started_at_local",
     "completed_at_local",
@@ -40,12 +41,14 @@ class ProbeConfig:
     log_out: Path
     start_url: str
     browser_channel: str | None
+    oncology_filter: bool
     batch_size: int
     batch_start: int
     interval_seconds: float
     timeout_ms: int
     spinner_appear_timeout_ms: int
     spinner_timeout_ms: int
+    manual_recovery_prompt: bool
 
 
 @dataclass(frozen=True)
@@ -74,12 +77,14 @@ def config_from_args(args: argparse.Namespace) -> ProbeConfig:
         log_out=args.log_out,
         start_url=args.start_url,
         browser_channel=args.browser_channel,
+        oncology_filter=args.oncology_filter,
         batch_size=args.batch_size,
         batch_start=args.batch_start,
         interval_seconds=args.interval_minutes * 60,
         timeout_ms=args.timeout_ms,
         spinner_appear_timeout_ms=args.spinner_appear_timeout_ms,
         spinner_timeout_ms=args.spinner_timeout_ms,
+        manual_recovery_prompt=args.manual_recovery_prompt,
     )
 
 
@@ -146,6 +151,136 @@ def is_spinner_visible(ui: Any, spinner_timeout_error: type[Exception]) -> bool:
         return True
 
 
+def wait_for_optional_spinner(
+    ui: Any,
+    appear_timeout_ms: int,
+    gone_timeout_ms: int,
+    context: str,
+) -> None:
+    spinner_detected = ui.wait_for_loading_spinner(
+        appear_timeout_ms,
+        gone_timeout_ms,
+        context,
+    )
+    if spinner_detected:
+        print(f"Citeline loading spinner {context} disappeared.", file=sys.stderr)
+
+
+def wait_for_page_settle(ui: Any, timeout_ms: int = RESET_SETTLE_TIMEOUT_MS) -> None:
+    try:
+        ui.page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+    except Exception:
+        pass
+    try:
+        ui.page.wait_for_load_state("networkidle", timeout=timeout_ms)
+    except Exception:
+        pass
+
+
+def navigate_to_clean_query_page(ui: Any, config: ProbeConfig) -> None:
+    if config.start_url:
+        ui.page.goto(
+            config.start_url,
+            wait_until="domcontentloaded",
+            timeout=max(config.timeout_ms, RESET_SETTLE_TIMEOUT_MS),
+        )
+    else:
+        ui.page.reload(
+            wait_until="domcontentloaded",
+            timeout=max(config.timeout_ms, RESET_SETTLE_TIMEOUT_MS),
+        )
+    wait_for_page_settle(ui)
+
+
+def clear_all_query_groups(ui: Any) -> None:
+    groups = ui.page.locator('[data-testid="query-panel-group"]')
+    deadline = time.monotonic() + (ui.timeout_ms / 1000)
+    while time.monotonic() < deadline:
+        if groups.count() == 0:
+            return
+        groups.last.locator(
+            'button.group-remove[title="Remove group"]'
+        ).click(timeout=ui.timeout_ms)
+        time.sleep(0.25)
+    if groups.count() != 0:
+        raise RuntimeError("Citeline query groups were still present after clearing filters")
+
+
+def ensure_oncology_filter(
+    ui: Any,
+    config: ProbeConfig,
+    spinner_timeout_error: type[Exception],
+    input_func: Callable[[str], str] = input,
+) -> None:
+    if not config.oncology_filter:
+        print("Oncology filter automation was skipped.", file=sys.stderr)
+        return
+    if ui.has_oncology_filter():
+        print("Detected Oncology filter in Citeline.", file=sys.stderr)
+        return
+
+    try:
+        ui.add_oncology_filter()
+    except Exception as exc:
+        print(
+            "\nCould not add the Oncology filter automatically. Please add "
+            "TA/Disease/Patient Segment = Oncology in Citeline.",
+            file=sys.stderr,
+        )
+        print(f"Reason: {exc}", file=sys.stderr)
+        if not config.manual_recovery_prompt:
+            raise RuntimeError(f"Could not add the Oncology filter automatically: {exc}") from exc
+        input_func("Press Enter here after the Oncology filter has been added...")
+
+    try:
+        wait_for_optional_spinner(
+            ui,
+            DEFAULT_SPINNER_APPEAR_TIMEOUT_MS,
+            config.spinner_timeout_ms,
+            "after Oncology filter selection",
+        )
+    except spinner_timeout_error as exc:
+        print(f"\n{exc}.", file=sys.stderr)
+        if not config.manual_recovery_prompt:
+            raise
+        input_func("Press Enter here after the Citeline spinner has cleared...")
+        ui.verify_loading_spinner_gone("after Oncology filter selection")
+
+    if ui.has_oncology_filter():
+        print("Detected Oncology filter in Citeline.", file=sys.stderr)
+        return
+
+    print(
+        "\nVerify the Citeline filters now. Expected: "
+        "TA/Disease/Patient Segment = Oncology only.",
+        file=sys.stderr,
+    )
+    if not config.manual_recovery_prompt:
+        raise RuntimeError("Citeline Oncology filter was not detected")
+    input_func("Press Enter here when the filters are correct...")
+    if not ui.has_oncology_filter():
+        raise RuntimeError("Citeline Oncology filter was not detected after manual confirmation")
+
+
+def reset_query_for_next_upload(
+    ui: Any,
+    config: ProbeConfig,
+    spinner_timeout_error: type[Exception],
+) -> None:
+    print("Resetting Citeline query page before the next spinner probe upload.", file=sys.stderr)
+    navigate_to_clean_query_page(ui, config)
+    ui.ensure_query_panel_open()
+
+    clear_all_query_groups(ui)
+    wait_for_optional_spinner(
+        ui,
+        query.CLEAR_SPINNER_APPEAR_TIMEOUT_MS,
+        config.timeout_ms,
+        "after timeout reset clear",
+    )
+    ensure_oncology_filter(ui, config, spinner_timeout_error)
+
+
 def click_import_and_measure_spinner(
     ui: Any,
     names: Sequence[query.SearchName],
@@ -199,10 +334,27 @@ def run_probe_trial(
     names: Sequence[query.SearchName],
     config: ProbeConfig,
     spinner_timeout_error: type[Exception],
+    reset_before_upload: bool = False,
     now: Callable[[], str] = local_timestamp,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> ProbeResult:
     started_at = now()
+    if reset_before_upload:
+        try:
+            reset_query_for_next_upload(ui, config, spinner_timeout_error)
+        except Exception as exc:
+            return ProbeResult(
+                started_at,
+                now(),
+                "clear_error",
+                len(names),
+                config.batch_start,
+                False,
+                None,
+                config.spinner_timeout_ms / 1000,
+                str(exc),
+            )
+
     if is_spinner_visible(ui, spinner_timeout_error):
         return ProbeResult(
             started_at,
@@ -287,16 +439,20 @@ def run_probe_trial(
 
 def sleep_until_next_trial(
     next_start: float,
-    sleep: Callable[[float], None] = time.sleep,
-    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
 ) -> None:
-    remaining = next_start - monotonic()
+    sleep_func = time.sleep if sleep is None else sleep
+    monotonic_func = time.monotonic if monotonic is None else monotonic
+    remaining = next_start - monotonic_func()
     if remaining > 0:
-        sleep(remaining)
+        sleep_func(remaining)
 
 
 def prompt_for_manual_recovery(
     ui: Any,
+    config: ProbeConfig,
+    spinner_timeout_error: type[Exception],
     reason: str,
     input_func: Callable[[str], str] = input,
 ) -> None:
@@ -316,6 +472,7 @@ def prompt_for_manual_recovery(
         try:
             ui.ensure_query_panel_open()
             ui.verify_loading_spinner_gone("after manual recovery")
+            ensure_oncology_filter(ui, config, spinner_timeout_error, input_func)
             return
         except Exception as exc:
             reason = f"Manual recovery verification failed: {exc}"
@@ -323,6 +480,26 @@ def prompt_for_manual_recovery(
 
 def result_needs_manual_recovery(result: ProbeResult) -> bool:
     return result.status in {"upload_error", "clear_error"}
+
+
+def should_prompt_for_manual_recovery(result: ProbeResult, attempted_timeout_reset: bool) -> bool:
+    return result_needs_manual_recovery(result) and not attempted_timeout_reset
+
+
+def result_needs_autonomous_reset(result: ProbeResult, attempted_timeout_reset: bool) -> bool:
+    return result.status == "timeout" or (
+        result.status in {"upload_error", "clear_error", "blocked_still_spinning"}
+        and attempted_timeout_reset
+    )
+
+
+def report_unattended_recovery(result: ProbeResult) -> None:
+    print("\a", end="", file=sys.stderr, flush=True)
+    print(
+        "Citeline probe will retry a full query reset at the next scheduled upload.",
+        file=sys.stderr,
+    )
+    print(f"Reason: {result.message}", file=sys.stderr)
 
 
 def run_probe_loop(
@@ -336,19 +513,37 @@ def run_probe_loop(
         file=sys.stderr,
     )
     next_start = time.monotonic()
+    reset_before_upload = False
     while True:
         sleep_until_next_trial(next_start)
-        result = run_probe_trial(ui, names, config, spinner_timeout_error)
+        attempted_timeout_reset = reset_before_upload
+        result = run_probe_trial(
+            ui,
+            names,
+            config,
+            spinner_timeout_error,
+            reset_before_upload=reset_before_upload,
+        )
+        reset_before_upload = False
         append_probe_result(config.log_out, result)
         print(
             f"{result.completed_at_local}: {result.status} "
             f"elapsed={format_seconds(result.elapsed_seconds) or 'n/a'}s",
             file=sys.stderr,
         )
-        if result_needs_manual_recovery(result):
-            prompt_for_manual_recovery(ui, result.message)
+        if (
+            config.manual_recovery_prompt
+            and should_prompt_for_manual_recovery(result, attempted_timeout_reset)
+        ):
+            prompt_for_manual_recovery(ui, config, spinner_timeout_error, result.message)
             next_start = time.monotonic()
             continue
+        if result_needs_autonomous_reset(result, attempted_timeout_reset) or (
+            result_needs_manual_recovery(result) and not config.manual_recovery_prompt
+        ):
+            if result_needs_manual_recovery(result) and not config.manual_recovery_prompt:
+                report_unattended_recovery(result)
+            reset_before_upload = True
         next_start += config.interval_seconds
 
 
@@ -391,6 +586,7 @@ def run_browser(config: ProbeConfig, names: Sequence[query.SearchName]) -> None:
             )
             input("Press Enter here when the Citeline query page is ready...")
             ui.ensure_query_panel_open()
+            ensure_oncology_filter(ui, config, LoadingSpinnerTimeoutError)
             run_probe_loop(ui, names, config, LoadingSpinnerTimeoutError)
         finally:
             context.close()
@@ -409,6 +605,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-aliases", action="store_true", help="Do not add curated Citeline name aliases")
     parser.add_argument("--start-url", default=query.DEFAULT_START_URL, help="Initial Citeline URL; use '' to open blank")
+    parser.add_argument(
+        "--skip-oncology-filter",
+        dest="oncology_filter",
+        action="store_false",
+        help="Do not attempt to add TA/Disease/Patient Segment = Oncology",
+    )
     parser.add_argument(
         "--batch-size",
         type=query.positive_int,
@@ -440,6 +642,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=query.DEFAULT_BROWSER_CHANNEL,
         help=f"Playwright browser channel. Default: {query.DEFAULT_BROWSER_CHANNEL}",
     )
+    parser.add_argument(
+        "--manual-recovery-prompt",
+        action="store_true",
+        help="Pause for console confirmation after upload or clear errors",
+    )
+    parser.set_defaults(oncology_filter=True)
     return parser
 
 
