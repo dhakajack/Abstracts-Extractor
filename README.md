@@ -39,6 +39,7 @@ Source-specific tools:
 - `tools/abstractsonline_collect.py`: AbstractsOnline PP8/OE3 collector, first used for AACR.
 - `tools/ash_collect.py`: ASH vmRevolution/m-anage collector.
 - `tools/esmo_collect.py`: cslide collector for ESMO-family meetings.
+- `tools/ena_collect.py`: EORTC cmSearchableProgramme collector for ENA.
 - `tools/asco_member_lookup.py`: optional ASCO myConnection email enrichment adapter.
 
 ## Normalized Records
@@ -257,6 +258,37 @@ ASH covers many hematology topics that are not cancer outreach targets. Review
 ASH outputs carefully to exclude non-cancer hematology abstracts; this is
 usually most efficient on the early drug author report after title-drug
 discovery has narrowed the record set.
+
+### ENA Symposium
+
+The ENA collector reads the anonymous EORTC `cmSearchableProgramme` JSON API
+and writes submitted posters, poster spotlights, and proffered oral abstracts
+as `meeting_record.v1` records. Invited talks, chairs, moderators, and schedule
+placeholders are excluded. Before the abstract embargo lifts, records contain
+the public title, presentation number, presenter, institution, country, and
+session metadata; unavailable abstract text is left empty.
+
+ENA 2026 collection:
+
+```bash
+.venv/bin/python tools/ena_collect.py \
+  --year 2026 \
+  --out data/ena_2026.jsonl
+```
+
+After the 4 November 2026 abstract release, bypass the cached pre-embargo
+responses and rebuild the same output file:
+
+```bash
+.venv/bin/python tools/ena_collect.py \
+  --year 2026 \
+  --refresh-cache \
+  --out data/ena_2026.jsonl
+```
+
+The refresh preserves stable record IDs while adding abstract text and any
+structured co-authors that EORTC makes public. Raw JSON responses are cached
+under `data/raw/ena/YEAR` by default.
 
 ## Drug Vocabulary And Title Reports
 
