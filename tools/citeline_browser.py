@@ -54,8 +54,11 @@ class CitelinePage:
 
     def expand_query_panel_if_collapsed(self) -> None:
         expand_button = (
-            self.page.locator("button.FilterWrapper__toggleButton")
-            .filter(has_text=re.compile(r"keyboard_arrow_right"))
+            self.page.locator(
+                '[data-testid="tooltipToggleButton"]'
+                ':has(i.mdl-button-icon:has-text("keyboard_arrow_right")) '
+                "button.FilterWrapper__toggleButton"
+            )
             .first
         )
         try:
