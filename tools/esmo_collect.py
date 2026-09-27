@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Collect ESMO cslide programme records into meeting_record.v1 JSONL.
 
-The collector uses the public cslide list pages, caches fetched HTML, follows
-pagination, and writes metadata/authors without storing full abstract bodies.
+The collector uses a browser session to pass cslide's JavaScript challenge,
+caches fetched HTML, follows pagination, and writes programme metadata/authors.
 """
 
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import html
 import json
@@ -16,7 +15,6 @@ import random
 import re
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
@@ -38,8 +36,11 @@ DEFAULT_DELAY = 1.0
 DEFAULT_JITTER = 0.5
 DEFAULT_CATEGORY_PATHS = {
     "presentations": "/{meeting_slug}/attendee/confcal/presentation/list?q=%2A",
-    "posters": "/{meeting_slug}/attendee/confcal_2/presentation?q=%2A",
+    "posters": "/{meeting_slug}/attendee/confcal_1/presentation/list?q=%2A",
+    "eposters": "/{meeting_slug}/attendee/confcal_2/presentation/list?q=%2A",
 }
+WAF_CHALLENGE_MARKERS = ("challenge-container", "gokuProps", "AwsWafIntegration")
+PROGRAMME_READY_SELECTOR = "div.card.presentation, div.page-top"
 
 
 def log(args: argparse.Namespace, message: str, *, warning: bool = False) -> None:
@@ -86,6 +87,15 @@ def category_path(args: argparse.Namespace, category: str) -> str:
     override_attr = f"{category}_path"
     template = clean_text(getattr(args, override_attr, "") or DEFAULT_CATEGORY_PATHS[category])
     return template.format(year=args.year, meeting_slug=meeting_slug(args))
+
+
+def is_waf_challenge(html_text: str) -> bool:
+    return any(marker in html_text for marker in WAF_CHALLENGE_MARKERS)
+
+
+def advertised_result_count(found_count: str) -> int | None:
+    match = re.search(r"\bFound\s+([\d,]+)\s+Presentations?\b", clean_text(found_count), re.IGNORECASE)
+    return int(match.group(1).replace(",", "")) if match else None
 
 
 @dataclass
@@ -336,6 +346,8 @@ def card_to_record(
     for label in card.labels:
         labels_by_title.setdefault(label.get("title") or "Label", []).append(label.get("text", ""))
     authors = card.authors or card.speakers
+    author_source = "authors" if card.authors else "speakers" if card.speakers else "none"
+    author_role = "Author" if card.authors else "Speaker" if card.speakers else ""
     source_metadata = {
         "cslide_card_id": card.card_id,
         "category": category,
@@ -345,6 +357,7 @@ def card_to_record(
         "presentation_topic": "; ".join(labels_by_title.get("Presentation Topic", [])),
         "session_type": "; ".join(labels_by_title.get("Session Type", [])),
         "speakers": [person_to_author(person, 0, include_order=False) for person in card.speakers],
+        "author_source": author_source,
         "has_abstract": card.has_abstract,
         "abstract_section_headings": card.abstract_section_headings,
     }
@@ -356,10 +369,10 @@ def card_to_record(
     return {
         "schema_version": meeting_records.SCHEMA_VERSION,
         "source": "esmo",
-        "record_id": f"{prefix}-{card.card_id}",
+        "record_id": f"{prefix}-{abstract_number or card.card_id}",
         "abstract_number": abstract_number,
         "title": title,
-        "authors": [person_to_author(person, index + 1, role="Author") for index, person in enumerate(authors)],
+        "authors": [person_to_author(person, index + 1, role=author_role) for index, person in enumerate(authors)],
         "url": page_url,
         "meeting": {"name": clean_text(meeting_name_value or "ESMO Congress"), "year": str(year)},
         "session": {
@@ -423,6 +436,26 @@ class Fetcher:
         self.user_agent = args.user_agent
         self.robot_parser = self._load_robots()
         self._robots_warning_emitted = False
+        self._playwright: Any | None = None
+        self._browser: Any | None = None
+        self._context: Any | None = None
+
+    def __enter__(self) -> Fetcher:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._context is not None:
+            self._context.close()
+            self._context = None
+        if self._browser is not None:
+            self._browser.close()
+            self._browser = None
+        if self._playwright is not None:
+            self._playwright.stop()
+            self._playwright = None
 
     def _load_robots(self) -> urllib.robotparser.RobotFileParser | None:
         robots_url = urljoin(self.args.base_url, "/robots.txt")
@@ -444,8 +477,11 @@ class Fetcher:
     def fetch(self, url: str) -> str:
         cache_path = self.cache_dir / stable_cache_name(url)
         if cache_path.exists() and not self.args.refresh_cache:
-            log(self.args, f"Cache hit: {url}")
-            return cache_path.read_text(encoding="utf-8")
+            cached = cache_path.read_text(encoding="utf-8")
+            if not is_waf_challenge(cached):
+                log(self.args, f"Cache hit: {url}")
+                return cached
+            log(self.args, f"Ignoring cached AWS WAF challenge: {url}", warning=True)
         if self.robot_parser and not self.robot_parser.can_fetch(self.user_agent, url):
             if not self.args.respect_robots:
                 if not self._robots_warning_emitted:
@@ -460,28 +496,54 @@ class Fetcher:
         log(self.args, f"Fetching: {url}")
         if self.args.delay > 0 or self.args.jitter > 0:
             time.sleep(self.args.delay + random.uniform(0.0, max(self.args.jitter, 0.0)))
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": self.user_agent,
-                "Accept": "text/html,application/xhtml+xml",
-                "Accept-Encoding": "identity",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                if response.status >= 400:
-                    raise RuntimeError(f"HTTP {response.status} while fetching {url}")
-                get_charset = getattr(response.headers, "get_content_charset", None)
-                charset = get_charset() if get_charset else "utf-8"
-                raw_body = response.read()
-                content_encoding = (response.headers.get("Content-Encoding", "") or "").lower()
-                if "gzip" in content_encoding or raw_body.startswith(b"\x1f\x8b"):
-                    raw_body = gzip.decompress(raw_body)
-                body = raw_body.decode(charset or "utf-8", "replace")
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"HTTP {exc.code} while fetching {url}: {exc.reason}") from exc
+        body = self._fetch_browser_html(url)
+        if is_waf_challenge(body):
+            raise RuntimeError(f"AWS WAF challenge remained unresolved for {url}")
         cache_path.write_text(body, encoding="utf-8")
+        return body
+
+    def _fetch_browser_html(self, url: str) -> str:
+        if self._context is None:
+            return self._bootstrap_browser(url)
+
+        response = self._context.request.get(url, timeout=self.args.browser_timeout_ms)
+        body = response.text()
+        if is_waf_challenge(body) or response.status in {202, 403}:
+            log(self.args, f"Refreshing expired AWS WAF session: {url}", warning=True)
+            self.close()
+            return self._bootstrap_browser(url)
+        if response.status >= 400:
+            raise RuntimeError(f"HTTP {response.status} while fetching {url}")
+        return body
+
+    def _bootstrap_browser(self, url: str) -> str:
+        try:
+            from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError("Playwright is required. Install with: .venv/bin/pip install -r requirements.txt") from exc
+
+        log(self.args, f"Starting browser session for AWS WAF: {url}")
+        try:
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(headless=not self.args.headed)
+            self._context = self._browser.new_context()
+            page = self._context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=self.args.browser_timeout_ms)
+            page.locator(PROGRAMME_READY_SELECTOR).first.wait_for(
+                state="attached",
+                timeout=self.args.browser_timeout_ms,
+            )
+            body = page.content()
+            page.close()
+        except PlaywrightTimeoutError as exc:
+            self.close()
+            raise RuntimeError(f"Timed out waiting for cslide programme results at {url}") from exc
+        except Exception:
+            self.close()
+            raise
+        if is_waf_challenge(body):
+            self.close()
         return body
 
 
@@ -490,6 +552,8 @@ def collect_category(args: argparse.Namespace, fetcher: Fetcher, category: str) 
     records: list[dict[str, Any]] = []
     skipped_unnumbered = 0
     page = 1
+    fetched_card_count = 0
+    expected_card_count: int | None = None
     seen_urls: set[str] = set()
     log(args, f"Starting {meeting_name(args)} {args.year} {category}")
     while page_url:
@@ -498,9 +562,12 @@ def collect_category(args: argparse.Namespace, fetcher: Fetcher, category: str) 
         seen_urls.add(page_url)
         html_text = fetcher.fetch(page_url)
         cards, next_page, found_count = parse_cards(html_text)
+        if page == 1:
+            expected_card_count = advertised_result_count(found_count)
+        fetched_card_count += len(cards)
         log(args, f"{category}: page {page}, cards={len(cards)}{f', {found_count}' if found_count else ''}")
-        if not cards and page == 1:
-            raise RuntimeError(f"No presentation cards found for {category} at {page_url}")
+        if not cards:
+            raise RuntimeError(f"No presentation cards found for {category} on page {page} at {page_url}")
         for card in cards:
             record = card_to_record(
                 card,
@@ -522,6 +589,11 @@ def collect_category(args: argparse.Namespace, fetcher: Fetcher, category: str) 
                 return records
         page_url = urljoin(args.base_url, next_page) if next_page else ""
         page += 1
+    if expected_card_count is not None and fetched_card_count != expected_card_count:
+        raise RuntimeError(
+            f"Incomplete {category} collection: fetched {fetched_card_count} of "
+            f"{expected_card_count} advertised cards"
+        )
     log(args, f"Finished {category}: {len(records)} raw records")
     if skipped_unnumbered:
         log(args, f"{category}: skipped {skipped_unnumbered} unnumbered records")
@@ -589,10 +661,10 @@ def write_jsonl(records: list[dict[str, Any]], path: Path) -> None:
 
 
 def collect(args: argparse.Namespace) -> int:
-    categories = ["presentations", "posters"] if args.category == "both" else [args.category]
+    categories = list(DEFAULT_CATEGORY_PATHS) if args.category == "all" else [args.category]
     if args.source_html:
         if len(categories) != 1:
-            raise RuntimeError("--source-html requires --category presentations or --category posters")
+            raise RuntimeError("--source-html requires one concrete category")
         records, _next_page = parse_source_html(
             args.source_html,
             categories[0],
@@ -609,10 +681,10 @@ def collect(args: argparse.Namespace) -> int:
         if skipped_unnumbered:
             log(args, f"Skipped {skipped_unnumbered} unnumbered records")
     else:
-        fetcher = Fetcher(args)
         records = []
-        for category in categories:
-            records.extend(collect_category(args, fetcher, category))
+        with Fetcher(args) as fetcher:
+            for category in categories:
+                records.extend(collect_category(args, fetcher, category))
     deduped, duplicate_count = dedupe_records(records)
     deduped.sort(key=lambda record: (normalize_key(record.get("abstract_number", "")), normalize_key(record.get("title", ""))))
     write_jsonl(deduped, args.out)
@@ -626,13 +698,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--year", default="2025", help="ESMO Congress year")
     parser.add_argument("--out", type=Path, required=True, help="Output meeting_record.v1 JSONL path")
-    parser.add_argument("--category", choices=["presentations", "posters", "both"], default="both")
+    parser.add_argument("--category", choices=["presentations", "posters", "eposters", "all"], default="all")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--meeting-slug", help="cslide meeting slug after the host, default esmo{year}")
     parser.add_argument("--meeting-name", default="ESMO Congress", help="Meeting name written to normalized records")
     parser.add_argument("--record-prefix", help="Record ID prefix, default ESMO{year}")
     parser.add_argument("--presentations-path", help="Override cslide presentations path")
-    parser.add_argument("--posters-path", help="Override cslide posters/ePosters path")
+    parser.add_argument("--posters-path", help="Override cslide posters path")
+    parser.add_argument("--eposters-path", help="Override cslide ePosters path")
     parser.add_argument("--cache-dir", type=Path, default=Path("data/esmo_cache"))
     parser.add_argument("--refresh-cache", action="store_true")
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Seconds between uncached requests")
@@ -642,6 +715,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-html", type=Path, help="Parse a saved HTML page instead of fetching live pages")
     parser.add_argument("--quiet", action="store_true", help="Suppress progress messages except warnings/errors")
     parser.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
+    parser.add_argument("--headed", action="store_true", help="Show Chromium while establishing the cslide session")
+    parser.add_argument("--browser-timeout-ms", type=int, default=60_000, help="Browser/request timeout in milliseconds")
     parser.add_argument("--respect-robots", action="store_true", help="Treat robots.txt disallow rules as hard errors")
     return parser
 

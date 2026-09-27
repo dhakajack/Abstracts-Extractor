@@ -1,6 +1,5 @@
 import argparse
 import contextlib
-import gzip
 import io
 import json
 import sys
@@ -136,7 +135,13 @@ PRESENTATION_HTML = """
 
 class EsmoCollectTest(unittest.TestCase):
     def test_default_category_paths_use_annual_esmo_slug(self):
-        args = argparse.Namespace(year="2025", meeting_slug=None, presentations_path=None, posters_path=None)
+        args = argparse.Namespace(
+            year="2025",
+            meeting_slug=None,
+            presentations_path=None,
+            posters_path=None,
+            eposters_path=None,
+        )
 
         self.assertEqual(
             esmo_collect.category_path(args, "presentations"),
@@ -144,7 +149,11 @@ class EsmoCollectTest(unittest.TestCase):
         )
         self.assertEqual(
             esmo_collect.category_path(args, "posters"),
-            "/esmo2025/attendee/confcal_2/presentation?q=%2A",
+            "/esmo2025/attendee/confcal_1/presentation/list?q=%2A",
+        )
+        self.assertEqual(
+            esmo_collect.category_path(args, "eposters"),
+            "/esmo2025/attendee/confcal_2/presentation/list?q=%2A",
         )
 
     def test_category_paths_support_meeting_slug_and_overrides(self):
@@ -153,6 +162,7 @@ class EsmoCollectTest(unittest.TestCase):
             meeting_slug="tat2025",
             presentations_path=None,
             posters_path="/{meeting_slug}/attendee/confcal/poster/list?q=%2A",
+            eposters_path=None,
         )
 
         self.assertEqual(
@@ -181,7 +191,7 @@ class EsmoCollectTest(unittest.TestCase):
         serialized = json.dumps(record)
 
         self.assertEqual(meeting_records.validate_json_record(record), [])
-        self.assertEqual(record["record_id"], "ESMO2025-550")
+        self.assertEqual(record["record_id"], "ESMO2025-CN14")
         self.assertEqual(record["abstract_number"], "CN14")
         self.assertEqual(record["title"], "A mobile app-supported study of osimertinib")
         self.assertEqual(record["authors"][0]["name"], "Yasemin Ciraci Yasar")
@@ -214,6 +224,22 @@ class EsmoCollectTest(unittest.TestCase):
         self.assertEqual(record["session"]["type"], "Mini Oral session")
         self.assertEqual(record["session"]["url"], "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal/show/session/139")
         self.assertEqual(record["session"]["lecture_time"], "15:45 - 15:57")
+        self.assertEqual(record["record_id"], "ESMO2025-1603MO")
+        self.assertEqual(record["source_metadata"]["author_source"], "authors")
+
+    def test_speaker_is_marked_as_fallback_author_for_pre_meeting_oral_record(self):
+        cards, _next_page, _found_count = esmo_collect.parse_cards(PRESENTATION_HTML)
+        record = esmo_collect.card_to_record(
+            cards[0],
+            "presentations",
+            "2025",
+            "https://example.test/presentations",
+            "https://example.test",
+        )
+
+        self.assertEqual(record["authors"][0]["name"], "Ada Example")
+        self.assertEqual(record["authors"][0]["role"], "Speaker")
+        self.assertEqual(record["source_metadata"]["author_source"], "speakers")
 
     def test_colon_leading_year_is_not_treated_as_abstract_number(self):
         cards, _next_page, _found_count = esmo_collect.parse_cards(PRESENTATION_HTML)
@@ -260,7 +286,7 @@ class EsmoCollectTest(unittest.TestCase):
             records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
 
             self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]["record_id"], "ESMO2025-9411")
+            self.assertEqual(records[0]["record_id"], "ESMO2025-1603MO")
             self.assertEqual(records[0]["abstract_number"], "1603MO")
 
             args.out = temp_path / "esmo_include_unnumbered.jsonl"
@@ -270,7 +296,7 @@ class EsmoCollectTest(unittest.TestCase):
 
             self.assertEqual(
                 [record["record_id"] for record in records],
-                ["ESMO2025-2025", "ESMO2025-18", "ESMO2025-9411"],
+                ["ESMO2025-2025", "ESMO2025-18", "ESMO2025-1603MO"],
             )
 
     def test_deduplicates_by_abstract_number_and_preserves_sources_seen(self):
@@ -314,7 +340,7 @@ class EsmoCollectTest(unittest.TestCase):
             self.assertEqual(meeting_record.abstract_number, "CN14")
             self.assertEqual(meeting_record.first_author.name, "Yasemin Ciraci Yasar")
             rows = title_drug_report.build_rows(records, [], argparse.Namespace(first_author=None, author=None, drug=None))
-            self.assertEqual(rows[0]["record_id"], "ESMO2025-550")
+            self.assertEqual(rows[0]["record_id"], "ESMO2025-CN14")
             self.assertEqual(rows[0]["source_url"], "https://cslide.ctimeetingtech.com/local/esmo.html")
 
     def test_source_html_accepts_non_annual_esmo_meeting_identity(self):
@@ -343,32 +369,17 @@ class EsmoCollectTest(unittest.TestCase):
                 include_unnumbered=False,
                 presentations_path=None,
                 posters_path=None,
+                eposters_path=None,
             )
 
             esmo_collect.collect(args)
             records = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
 
-            self.assertEqual(records[0]["record_id"], "TAT2025-550")
+            self.assertEqual(records[0]["record_id"], "TAT2025-CN14")
             self.assertEqual(records[0]["source"], "esmo")
             self.assertEqual(records[0]["meeting"], {"name": "ESMO TAT", "year": "2025"})
 
     def test_fetcher_reuses_cache_and_reports_progress(self):
-        class FakeResponse:
-            status = 200
-            headers = {"content-type": "text/html; charset=utf-8"}
-
-            def __init__(self, body: str):
-                self.body = body.encode("utf-8")
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self):
-                return self.body
-
         with tempfile.TemporaryDirectory() as temp_dir:
             args = argparse.Namespace(
                 base_url="https://cslide.ctimeetingtech.com",
@@ -379,98 +390,26 @@ class EsmoCollectTest(unittest.TestCase):
                 quiet=False,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
                 respect_robots=False,
+                headed=False,
+                browser_timeout_ms=60_000,
             )
-            calls: list[str] = []
-
-            def fake_urlopen(request, timeout=60):
-                url = request.full_url if hasattr(request, "full_url") else str(request)
-                calls.append(url)
-                if url.endswith("/robots.txt"):
-                    raise OSError("no robots")
-                return FakeResponse("<html>ok</html>")
 
             stderr = io.StringIO()
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), contextlib.redirect_stderr(stderr):
+            with (
+                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None),
+                mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value="<html>ok</html>") as fetch,
+                contextlib.redirect_stderr(stderr),
+            ):
                 fetcher = esmo_collect.Fetcher(args)
-                fetcher.robot_parser = None
                 url = "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal_2/presentation?q=%2A"
                 self.assertEqual(fetcher.fetch(url), "<html>ok</html>")
                 self.assertEqual(fetcher.fetch(url), "<html>ok</html>")
 
-            non_robot_calls = [url for url in calls if not url.endswith("/robots.txt")]
-            self.assertEqual(non_robot_calls, [url])
+            fetch.assert_called_once_with(url)
             self.assertIn("Fetching:", stderr.getvalue())
             self.assertIn("Cache hit:", stderr.getvalue())
 
-    def test_fetcher_can_treat_robots_disallow_as_warning_or_error(self):
-        class FakeResponse:
-            status = 200
-
-            def __init__(self, body: str):
-                self.body = body.encode("utf-8")
-                self.headers = {}
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self):
-                return self.body
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            args = argparse.Namespace(
-                base_url="https://cslide.ctimeetingtech.com",
-                cache_dir=Path(temp_dir),
-                refresh_cache=False,
-                delay=0.0,
-                jitter=0.0,
-                quiet=False,
-                user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
-            )
-
-            def fake_urlopen(request, timeout=60):
-                url = request.full_url if hasattr(request, "full_url") else str(request)
-                if url.endswith("/robots.txt"):
-                    return FakeResponse("User-agent: *\nDisallow: /\n")
-                return FakeResponse("<html>ok</html>")
-
-            stderr = io.StringIO()
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), contextlib.redirect_stderr(stderr):
-                fetcher = esmo_collect.Fetcher(args)
-                url = "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal_2/presentation?q=%2A"
-                self.assertEqual(fetcher.fetch(url), "<html>ok</html>")
-                self.assertEqual(fetcher.fetch(url + "&p=2"), "<html>ok</html>")
-
-            self.assertIn("robots.txt disallows", stderr.getvalue())
-            self.assertEqual(stderr.getvalue().count("robots.txt disallows"), 1)
-
-            args.respect_robots = True
-            args.refresh_cache = True
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                fetcher = esmo_collect.Fetcher(args)
-                with self.assertRaisesRegex(RuntimeError, "robots.txt disallows"):
-                    fetcher.fetch(url)
-
-    def test_fetcher_decodes_gzip_response_before_caching(self):
-        class FakeResponse:
-            status = 200
-            headers = {"Content-Encoding": "gzip", "content-type": "text/html; charset=utf-8"}
-
-            def __init__(self, body: bytes):
-                self.body = body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self):
-                return self.body
-
+    def test_fetcher_ignores_cached_waf_challenge(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             args = argparse.Namespace(
                 base_url="https://cslide.ctimeetingtech.com",
@@ -481,22 +420,120 @@ class EsmoCollectTest(unittest.TestCase):
                 quiet=True,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
                 respect_robots=False,
+                headed=False,
+                browser_timeout_ms=60_000,
             )
-
-            def fake_urlopen(request, timeout=60):
-                url = request.full_url if hasattr(request, "full_url") else str(request)
-                if url.endswith("/robots.txt"):
-                    raise OSError("no robots")
-                return FakeResponse(gzip.compress(b"<html>compressed ok</html>"))
-
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                fetcher = esmo_collect.Fetcher(args)
-                fetcher.robot_parser = None
-                url = "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal_2/presentation?q=%2A"
-                self.assertEqual(fetcher.fetch(url), "<html>compressed ok</html>")
-
+            url = "https://cslide.ctimeetingtech.com/esmo2026/attendee/confcal_1/presentation/list?q=%2A"
             cache_path = Path(temp_dir) / esmo_collect.stable_cache_name(url)
-            self.assertEqual(cache_path.read_text(encoding="utf-8"), "<html>compressed ok</html>")
+            cache_path.write_text('<div id="challenge-container"></div>', encoding="utf-8")
+
+            with (
+                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None),
+                mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value=POSTER_HTML) as fetch,
+            ):
+                fetcher = esmo_collect.Fetcher(args)
+                self.assertEqual(fetcher.fetch(url), POSTER_HTML)
+
+            fetch.assert_called_once_with(url)
+            self.assertEqual(cache_path.read_text(encoding="utf-8"), POSTER_HTML)
+
+    def test_fetcher_restarts_browser_when_request_session_expires(self):
+        args = argparse.Namespace(
+            base_url="https://cslide.ctimeetingtech.com",
+            cache_dir=Path("unused"),
+            refresh_cache=False,
+            delay=0.0,
+            jitter=0.0,
+            quiet=True,
+            user_agent=esmo_collect.DEFAULT_USER_AGENT,
+            respect_robots=False,
+            headed=False,
+            browser_timeout_ms=60_000,
+        )
+        responses = (
+            (202, '<div id="challenge-container"></div>'),
+            (403, "Forbidden"),
+        )
+        for status, response_body in responses:
+            with self.subTest(status=status):
+                response = mock.Mock(status=status)
+                response.text.return_value = response_body
+                context = mock.Mock()
+                context.request.get.return_value = response
+                with mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None):
+                    fetcher = esmo_collect.Fetcher(args)
+                fetcher._context = context
+                with (
+                    mock.patch.object(fetcher, "close") as close,
+                    mock.patch.object(fetcher, "_bootstrap_browser", return_value=POSTER_HTML) as bootstrap,
+                ):
+                    body = fetcher._fetch_browser_html("https://example.test/page")
+
+                self.assertEqual(body, POSTER_HTML)
+                close.assert_called_once_with()
+                bootstrap.assert_called_once_with("https://example.test/page")
+
+    def test_fetcher_can_treat_robots_disallow_as_warning_or_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            args = argparse.Namespace(
+                base_url="https://cslide.ctimeetingtech.com",
+                cache_dir=Path(temp_dir),
+                refresh_cache=False,
+                delay=0.0,
+                jitter=0.0,
+                quiet=False,
+                user_agent=esmo_collect.DEFAULT_USER_AGENT,
+                respect_robots=False,
+                headed=False,
+                browser_timeout_ms=60_000,
+            )
+            robots = mock.Mock()
+            robots.can_fetch.return_value = False
+
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=robots),
+                mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value="<html>ok</html>"),
+                contextlib.redirect_stderr(stderr),
+            ):
+                fetcher = esmo_collect.Fetcher(args)
+                url = "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal_2/presentation?q=%2A"
+                self.assertEqual(fetcher.fetch(url), "<html>ok</html>")
+                self.assertEqual(fetcher.fetch(url + "&p=2"), "<html>ok</html>")
+
+            self.assertIn("robots.txt disallows", stderr.getvalue())
+            self.assertEqual(stderr.getvalue().count("robots.txt disallows"), 1)
+
+            args.respect_robots = True
+            args.refresh_cache = True
+            with mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=robots):
+                fetcher = esmo_collect.Fetcher(args)
+                with self.assertRaisesRegex(RuntimeError, "robots.txt disallows"):
+                    fetcher.fetch(url)
+
+    def test_collect_category_rejects_incomplete_pagination(self):
+        first_page_only = POSTER_HTML.replace(
+            '<a class="next-page-anchor" href="/esmo2025/attendee/confcal_2/presentation?q=%2A&amp;p=2"></a>',
+            "",
+        )
+        args = argparse.Namespace(
+            year="2025",
+            meeting_slug=None,
+            meeting_name="ESMO Congress",
+            record_prefix=None,
+            presentations_path=None,
+            posters_path=None,
+            eposters_path=None,
+            base_url="https://cslide.ctimeetingtech.com",
+            include_unnumbered=False,
+            limit=0,
+            quiet=True,
+        )
+        fetcher = mock.Mock()
+        fetcher.fetch.return_value = first_page_only
+
+        with self.assertRaisesRegex(RuntimeError, "fetched 1 of 2 advertised cards"):
+            esmo_collect.collect_category(args, fetcher, "posters")
 
 
 if __name__ == "__main__":

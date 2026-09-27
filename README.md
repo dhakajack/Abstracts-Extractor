@@ -66,10 +66,11 @@ downstream step needs a value from `source_metadata`, either promote that
 concept into the normalized record shape or keep the behavior in a
 source-specific adapter.
 
-ASCO records use ASCO `contentId` as `record_id`. ESMO-family records use the
-configured prefix plus cslide card ID, for example `ESMO2025-550` or
-`TAT2025-550`. AbstractsOnline records use the configured prefix plus
-presentation ID, for example `AACR2026-9771`.
+ASCO records use ASCO `contentId` as `record_id`. Numbered ESMO-family records
+use the configured prefix plus abstract number, for example `ESMO2026-387P`;
+unnumbered programme items fall back to the cslide card ID. AbstractsOnline
+records use the configured prefix plus presentation ID, for example
+`AACR2026-9771`.
 
 Validate collector output before running downstream reports:
 
@@ -147,22 +148,31 @@ adds conservative derived `location`, `city`, and `country` fields.
 
 ### ESMO-Family Meetings
 
-The ESMO collector reads cslide list pages, follows pagination, caches HTML,
-deduplicates across categories, and writes `meeting_record.v1` JSONL. It
-captures title, authors, author place strings, presentation number, session
-metadata, and source provenance. It does not store full abstract body text.
+The ESMO collector establishes a Chromium session to pass cslide's JavaScript
+challenge, then downloads and caches the server-rendered list pages through the
+same browser context. It collects Presentations, Posters, and ePosters, follows
+pagination, checks the advertised result count, deduplicates across catalogues,
+and writes `meeting_record.v1` JSONL. It captures title, available authors,
+author place strings, presentation number, session metadata, and source
+provenance. Pre-meeting oral records may expose only a speaker; those fallback
+people have role `Speaker` and `source_metadata.author_source = "speakers"`.
+The collector does not store full abstract body text.
 
 Annual ESMO example:
 
 ```bash
 .venv/bin/python tools/esmo_collect.py \
-  --year 2025 \
-  --category both \
-  --out data/esmo_2025_congress.jsonl \
-  --cache-dir data/raw/esmo/2025 \
+  --year 2026 \
+  --category all \
+  --out data/esmo_2026_congress.jsonl \
+  --cache-dir data/raw/esmo/2026 \
   --delay 1 \
   --jitter 0.5
 ```
+
+Install Chromium once with `.venv/bin/playwright install chromium` if the
+Playwright browser executable is not already present. Add `--refresh-cache` to
+redownload the programme after ESMO updates its metadata.
 
 ESMO-family meeting example using TAT 2025:
 
