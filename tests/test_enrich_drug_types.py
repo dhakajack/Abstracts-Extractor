@@ -1,6 +1,7 @@
 import argparse
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -80,7 +81,7 @@ class DrugTypeEnrichmentTest(unittest.TestCase):
                 input=input_path, out=output_path,
                 analysis_db=root / "analysis.sqlite", cache_dir=root / "cache",
                 model="gpt-6-luna", sheet=None, limit=None, resume=True,
-                delay=0.0, max_contexts_per_drug=20,
+                concurrency=1, delay=0.0, max_contexts_per_drug=20,
             )
             totals = enrich.run(args, researcher)
 
@@ -111,6 +112,80 @@ class DrugTypeEnrichmentTest(unittest.TestCase):
             args = argparse.Namespace(input=path, out=path)
             with self.assertRaisesRegex(ValueError, "must differ"):
                 enrich.run(args)
+
+    def test_parallel_run_is_bounded_and_persists_on_main_thread(self):
+        from openpyxl import Workbook
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            input_path = root / "input.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(["drug_name", "drug_type", "title"])
+            for index in range(5):
+                sheet.append([f"Drug-{index}", "an investigational agent", f"Drug-{index} study"])
+            workbook.save(input_path)
+
+            lock = threading.Lock()
+            two_workers_active = threading.Event()
+            active = maximum_active = 0
+            researcher_threads: list[int] = []
+
+            def researcher(item, model):
+                nonlocal active, maximum_active
+                if item.drug_name == "Drug-0":
+                    return core.classify_result(
+                        high_confidence_payload(), searched_response(), model,
+                        "2026-01-01T00:00:00+00:00",
+                    )
+                with lock:
+                    researcher_threads.append(threading.get_ident())
+                    active += 1
+                    maximum_active = max(maximum_active, active)
+                    if active == 2:
+                        two_workers_active.set()
+                self.assertTrue(two_workers_active.wait(timeout=2))
+                with lock:
+                    active -= 1
+                return core.classify_result(
+                    high_confidence_payload(), searched_response(), model,
+                    "2026-01-01T00:00:00+00:00",
+                )
+
+            main_thread = threading.get_ident()
+            write_threads: list[int] = []
+            original_store = enrich.store_result
+            original_write = enrich.write_raw_cache
+
+            def recording_store(*args, **kwargs):
+                write_threads.append(threading.get_ident())
+                return original_store(*args, **kwargs)
+
+            def recording_write(*args, **kwargs):
+                write_threads.append(threading.get_ident())
+                return original_write(*args, **kwargs)
+
+            args = argparse.Namespace(
+                input=input_path, out=root / "output.xlsx",
+                analysis_db=root / "analysis.sqlite", cache_dir=root / "cache",
+                model="gpt-6-luna", sheet=None, limit=None, resume=False,
+                concurrency=2, delay=0.0, max_contexts_per_drug=20,
+            )
+            from unittest import mock
+            with mock.patch.object(enrich, "store_result", side_effect=recording_store), \
+                    mock.patch.object(enrich, "write_raw_cache", side_effect=recording_write):
+                totals = enrich.run(args, researcher)
+
+            self.assertEqual(totals, (5, 5, 0, 0))
+            self.assertEqual(maximum_active, 2)
+            self.assertTrue(all(thread_id != main_thread for thread_id in researcher_threads))
+            self.assertTrue(write_threads)
+            self.assertTrue(all(thread_id == main_thread for thread_id in write_threads))
+
+    def test_parser_defaults_to_serial_concurrency(self):
+        parser = enrich.build_parser()
+        args = parser.parse_args(["--input", "in.xlsx", "--out", "out.xlsx"])
+        self.assertEqual(args.concurrency, 1)
 
 
 if __name__ == "__main__":

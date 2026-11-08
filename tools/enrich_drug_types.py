@@ -9,9 +9,10 @@ import json
 import sqlite3
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 import drug_type_enrichment_core as core
 
@@ -232,6 +233,53 @@ def error_result(model: str, message: str) -> core.EnrichmentResult:
     )
 
 
+def research_parallel(
+    items: Iterable[core.DrugResearchInput],
+    model: str,
+    researcher: Callable[[core.DrugResearchInput, str], core.EnrichmentResult],
+    concurrency: int,
+    delay: float,
+) -> Iterator[tuple[core.DrugResearchInput, core.EnrichmentResult | Exception]]:
+    """Yield research outcomes as a bounded rolling worker pool completes."""
+    item_iterator = iter(items)
+    executor = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="drug-type")
+    pending: dict[Future[core.EnrichmentResult], core.DrugResearchInput] = {}
+    last_submission: float | None = None
+
+    def submit_next() -> bool:
+        nonlocal last_submission
+        try:
+            item = next(item_iterator)
+        except StopIteration:
+            return False
+        if delay > 0 and last_submission is not None:
+            remaining = delay - (time.monotonic() - last_submission)
+            if remaining > 0:
+                time.sleep(remaining)
+        pending[executor.submit(researcher, item, model)] = item
+        last_submission = time.monotonic()
+        return True
+
+    try:
+        for _ in range(concurrency):
+            if not submit_next():
+                break
+        while pending:
+            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                item = pending.pop(future)
+                try:
+                    outcome: core.EnrichmentResult | Exception = future.result()
+                except Exception as exc:
+                    outcome = exc
+                yield item, outcome
+                submit_next()
+    finally:
+        for future in pending:
+            future.cancel()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
 def run(args: argparse.Namespace,
         researcher: Callable[[core.DrugResearchInput, str], core.EnrichmentResult] = core.call_openai,
         ) -> tuple[int, int, int, int]:
@@ -252,32 +300,65 @@ def run(args: argparse.Namespace,
     updated = unchanged = errors = 0
     with sqlite3.connect(args.analysis_db) as connection:
         create_schema(connection)
+        uncached: list[tuple[int, core.DrugResearchInput, str, Path]] = []
+
+        def finish(number: int, item: core.DrugResearchInput, result: core.EnrichmentResult,
+                   source: str) -> None:
+            nonlocal updated, unchanged, errors
+            apply_result(sheet, rows_by_key[item.drug_key], columns, result)
+            if result.should_update:
+                updated += 1
+            elif result.status == "error":
+                errors += 1
+            else:
+                unchanged += 1
+            print(f"Drug {number}/{len(items)}: {item.drug_name} -> {result.status} ({source})",
+                  file=sys.stderr)
+
         for number, item in enumerate(items, start=1):
             key = core.request_key(item, args.model)
             result = load_cached_result(connection, key) if args.resume else None
-            source = "database cache" if result is not None else "OpenAI + required web search"
             raw_path = cache_path(args.cache_dir, key)
             if result is None and args.resume and raw_path.exists():
                 result = read_raw_cache(raw_path)
                 store_result(connection, key, item, result)
-                source = "raw cache"
-            if result is None:
-                try:
-                    result = researcher(item, args.model)
-                    store_result(connection, key, item, result)
-                    write_raw_cache(raw_path, result)
-                except Exception as exc:
-                    result = error_result(args.model, str(exc))
-                    errors += 1
-                if args.delay > 0 and number < len(items):
-                    time.sleep(args.delay)
-            apply_result(sheet, rows_by_key[item.drug_key], columns, result)
-            if result.should_update:
-                updated += 1
-            elif result.status != "error":
-                unchanged += 1
-            print(f"Drug {number}/{len(items)}: {item.drug_name} -> {result.status} ({source})",
-                  file=sys.stderr)
+                finish(number, item, result, "raw cache")
+            elif result is not None:
+                finish(number, item, result, "database cache")
+            else:
+                uncached.append((number, item, key, raw_path))
+
+        jobs_by_drug_key = {item.drug_key: (number, key, raw_path)
+                            for number, item, key, raw_path in uncached}
+
+        def finish_research(item: core.DrugResearchInput,
+                            outcome: core.EnrichmentResult | Exception) -> None:
+            number, key, raw_path = jobs_by_drug_key[item.drug_key]
+            if isinstance(outcome, Exception):
+                result = error_result(args.model, str(outcome))
+            else:
+                result = outcome
+                store_result(connection, key, item, result)
+                write_raw_cache(raw_path, result)
+            finish(number, item, result, "OpenAI + required web search")
+
+        remaining = uncached
+        if args.concurrency > 1 and uncached:
+            _, warm_item, _, _ = uncached[0]
+            try:
+                warm_outcome: core.EnrichmentResult | Exception = researcher(warm_item, args.model)
+            except Exception as exc:
+                warm_outcome = exc
+            finish_research(warm_item, warm_outcome)
+            remaining = uncached[1:]
+            if remaining and args.delay > 0:
+                time.sleep(args.delay)
+
+        parallel_items = (item for _, item, _, _ in remaining)
+        for item, outcome in research_parallel(
+            parallel_items, args.model, researcher, args.concurrency, args.delay
+        ):
+            finish_research(item, outcome)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(args.out)
     return len(items), updated, unchanged, errors
@@ -297,7 +378,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sheet", help="Worksheet name; defaults to the active sheet")
     parser.add_argument("--limit", type=int, help="Limit unique placeholder drugs for a smoke run")
     parser.add_argument("--resume", action="store_true", help="Reuse matching cached research results")
-    parser.add_argument("--delay", type=float, default=0.0, help="Delay between uncached model calls")
+    parser.add_argument("--concurrency", type=int, default=1,
+                        help="Maximum simultaneous uncached model calls (default: 1)")
+    parser.add_argument("--delay", type=float, default=0.0,
+                        help="Minimum seconds between uncached model-call launches")
     parser.add_argument("--max-contexts-per-drug", type=int, default=20,
                         help="Maximum distinct meeting-row contexts sent for one drug (default: 20)")
     return parser
@@ -310,6 +394,8 @@ def main() -> int:
         parser.error("--limit must be at least 1")
     if args.delay < 0:
         parser.error("--delay must not be negative")
+    if args.concurrency < 1:
+        parser.error("--concurrency must be at least 1")
     if args.max_contexts_per_drug < 1:
         parser.error("--max-contexts-per-drug must be at least 1")
     try:

@@ -6,6 +6,12 @@ not change drug types that were already supported by an abstract title.
 
 The tool groups repeated rows by normalized drug name and makes one GPT-6 Luna
 call per unique placeholder drug. Every call requires OpenAI hosted web search.
+Calls are serial by default. Set `--concurrency` to use a bounded rolling worker
+pool; the first uncached call remains serial to warm the shared prompt cache,
+then another call starts whenever one finishes. SQLite, JSON cache, workbook,
+and progress writes remain on the main thread. The OpenAI SDK handles eligible
+429 and 503 retries.
+
 The application replaces a placeholder only when all of these checks pass:
 
 - the exact drug identity is unambiguous;
@@ -27,6 +33,7 @@ sent to the model. The source workbook is never modified in place.
   --cache-dir data/raw/openai_drug_type_enrichment/ash_2026 \
   --model gpt-6-luna \
   --limit 5 \
+  --concurrency 4 \
   --resume
 ```
 
@@ -42,8 +49,14 @@ complete run.
   --analysis-db data/ash_2026_drug_type_enrichment.sqlite \
   --cache-dir data/raw/openai_drug_type_enrichment/ash_2026 \
   --model gpt-6-luna \
+  --concurrency 4 \
   --resume
 ```
+
+Start with `--concurrency 4`; increase it only after observing the account's
+token and request limits. `--delay` sets a minimum number of seconds between
+uncached request launches, including parallel launches. `--concurrency 1`
+preserves serial execution.
 
 The output adds `drug_type_original`, enrichment status, confidence, reason,
 source URLs, actual web-search use, model, and timestamp columns. Full results
