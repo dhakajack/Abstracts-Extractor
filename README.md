@@ -239,30 +239,43 @@ added.
 
 ### ASH Annual Meeting
 
-The ASH collector targets the vmRevolution/m-anage JSON API behind
-`submit.hematology.org`. Use the ASH vmRevolution event id for the year being
-collected; for ASH 2025 this was `687`. The collector writes one
-`meeting_record.v1` record per abstract resource and keeps source-specific API
-ids and raw author details in `source_metadata`.
+The ASH collector reads the public HTML program at
+`onlineprogram.hematology.org`. It enumerates Oral Abstract Session and Poster
+Abstract Session pages directly, follows their paper links, and writes one
+`meeting_record.v1` record per paper. It does not use the keyword form,
+reCAPTCHA, browser automation, or the retired vmRevolution event API.
 
-ASH 2025 sample:
+ASH 2026 smoke test:
 
 ```bash
 .venv/bin/python tools/ash_collect.py \
-  --vm-event-id 687 \
-  --year 2025 \
+  --year 2026 \
   --meeting-name "ASH Annual Meeting" \
-  --record-prefix ASH2025 \
-  --limit 200 \
-  --out data/ash_2025_sample200.jsonl \
-  --cache-dir data/raw/ash/2025 \
+  --record-prefix ASH2026 \
+  --limit 5 \
+  --out data/ash_2026_smoke5.jsonl \
+  --cache-dir data/raw/ash/2026 \
   --delay 1 \
   --jitter 0.5
 ```
 
-Add `--fetch-details` when richer author affiliation records are needed. ASH
-API author records do not expose recipient email addresses; use Citeline for
-email enrichment.
+Remove `--limit 5` and change `--out` to `data/ash_2026.jsonl` for the
+complete collection. The collector is deliberately sequential. Before every
+uncached request it waits one second plus up to half a second of random jitter
+by default, retries HTTP 429 and server errors with backoff, honors
+`Retry-After`, and caches raw HTML. Cache hits do not wait or make a network
+request.
+
+ASH publishes late-breaking abstracts separately. After they become available,
+rerun the same complete command with `--refresh-cache`; existing record IDs are
+skipped and newly listed papers are appended. A full refresh still needs to
+revisit the program and session pages to discover new IDs.
+
+Session result cards are the authoritative source for author-to-affiliation
+mapping because some paper detail pages omit affiliation markers. All source
+markers and affiliations are retained in `source_metadata`, while the first
+listed affiliation is normalized for downstream reporting. ASH pages do not
+expose recipient email addresses; use Citeline for email enrichment.
 
 ASH covers many hematology topics that are not cancer outreach targets. Review
 ASH outputs carefully to exclude non-cancer hematology abstracts; this is
