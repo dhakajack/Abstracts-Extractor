@@ -44,7 +44,7 @@ class AscoMemberLookupTest(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0].source_name, "Jack Welch, MD, PhD")
         self.assertEqual(records[0].email, "dhakajack@gmail.com")
-        self.assertEqual(records[0].organizations, ("Theradex Oncology",))
+        self.assertEqual(records[0].organizations, ("COMPANY Oncology",))
         self.assertEqual(records[0].city, "Crawley")
         self.assertEqual(records[0].country, "United Kingdom")
         self.assertIn("UserKey=", records[0].metadata["profile_url"])
