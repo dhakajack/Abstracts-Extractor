@@ -6,9 +6,9 @@
 
 - Keep uncached ASCO requests slow unless written permission or clearer API
   guidance is obtained.
-- The ESMO/cslide collector treats robots disallow rules as advisory warnings
-  by default and keeps requests courteous with delay plus jitter. Add
-  `--respect-robots` for hard enforcement.
+- The ESMO/cslide collector enforces robots directives by default and applies
+  delay plus jitter. Unknown policies defer network collection. Cache-only
+  processing remains local; see [policy outcomes and explicit options](COLLECTORS.md#robots-policy-and-network-access).
 - ChEMBL vocabulary building is cache-backed and can be smoke-tested with
   `--limit 10`.
 - Formula cells in mail-merge workbooks should be calculated and saved in Excel

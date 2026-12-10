@@ -278,7 +278,7 @@ class EsmoCollectTest(unittest.TestCase):
                 source_html=html_path,
                 quiet=True,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
+                respect_robots=True,
                 include_unnumbered=False,
             )
 
@@ -329,7 +329,7 @@ class EsmoCollectTest(unittest.TestCase):
                 source_html=html_path,
                 quiet=True,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
+                respect_robots=True,
             )
 
             esmo_collect.collect(args)
@@ -365,7 +365,7 @@ class EsmoCollectTest(unittest.TestCase):
                 source_html=html_path,
                 quiet=True,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
+                respect_robots=True,
                 include_unnumbered=False,
                 presentations_path=None,
                 posters_path=None,
@@ -389,14 +389,14 @@ class EsmoCollectTest(unittest.TestCase):
                 jitter=0.0,
                 quiet=False,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
+                respect_robots=True,
                 headed=False,
                 browser_timeout_ms=60_000,
             )
 
             stderr = io.StringIO()
             with (
-                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None),
+                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=mock.Mock(can_fetch=mock.Mock(return_value=True))),
                 mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value="<html>ok</html>") as fetch,
                 contextlib.redirect_stderr(stderr),
             ):
@@ -419,7 +419,7 @@ class EsmoCollectTest(unittest.TestCase):
                 jitter=0.0,
                 quiet=True,
                 user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
+                respect_robots=True,
                 headed=False,
                 browser_timeout_ms=60_000,
             )
@@ -428,7 +428,7 @@ class EsmoCollectTest(unittest.TestCase):
             cache_path.write_text('<div id="challenge-container"></div>', encoding="utf-8")
 
             with (
-                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None),
+                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=mock.Mock(can_fetch=mock.Mock(return_value=True))),
                 mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value=POSTER_HTML) as fetch,
             ):
                 fetcher = esmo_collect.Fetcher(args)
@@ -446,13 +446,13 @@ class EsmoCollectTest(unittest.TestCase):
             jitter=0.0,
             quiet=True,
             user_agent=esmo_collect.DEFAULT_USER_AGENT,
-            respect_robots=False,
+            respect_robots=True,
             headed=False,
             browser_timeout_ms=60_000,
         )
         responses = (
             (202, '<div id="challenge-container"></div>'),
-            (403, "Forbidden"),
+            (403, '<div id="challenge-container"></div>'),
         )
         for status, response_body in responses:
             with self.subTest(status=status):
@@ -460,11 +460,11 @@ class EsmoCollectTest(unittest.TestCase):
                 response.text.return_value = response_body
                 context = mock.Mock()
                 context.request.get.return_value = response
-                with mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=None):
-                    fetcher = esmo_collect.Fetcher(args)
+                fetcher = esmo_collect.Fetcher(args)
                 fetcher._context = context
                 with (
                     mock.patch.object(fetcher, "close") as close,
+                    mock.patch.object(fetcher, "_check_robots"),
                     mock.patch.object(fetcher, "_bootstrap_browser", return_value=POSTER_HTML) as bootstrap,
                 ):
                     body = fetcher._fetch_browser_html("https://example.test/page")
@@ -472,44 +472,6 @@ class EsmoCollectTest(unittest.TestCase):
                 self.assertEqual(body, POSTER_HTML)
                 close.assert_called_once_with()
                 bootstrap.assert_called_once_with("https://example.test/page")
-
-    def test_fetcher_can_treat_robots_disallow_as_warning_or_error(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            args = argparse.Namespace(
-                base_url="https://cslide.ctimeetingtech.com",
-                cache_dir=Path(temp_dir),
-                refresh_cache=False,
-                delay=0.0,
-                jitter=0.0,
-                quiet=False,
-                user_agent=esmo_collect.DEFAULT_USER_AGENT,
-                respect_robots=False,
-                headed=False,
-                browser_timeout_ms=60_000,
-            )
-            robots = mock.Mock()
-            robots.can_fetch.return_value = False
-
-            stderr = io.StringIO()
-            with (
-                mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=robots),
-                mock.patch.object(esmo_collect.Fetcher, "_fetch_browser_html", return_value="<html>ok</html>"),
-                contextlib.redirect_stderr(stderr),
-            ):
-                fetcher = esmo_collect.Fetcher(args)
-                url = "https://cslide.ctimeetingtech.com/esmo2025/attendee/confcal_2/presentation?q=%2A"
-                self.assertEqual(fetcher.fetch(url), "<html>ok</html>")
-                self.assertEqual(fetcher.fetch(url + "&p=2"), "<html>ok</html>")
-
-            self.assertIn("robots.txt disallows", stderr.getvalue())
-            self.assertEqual(stderr.getvalue().count("robots.txt disallows"), 1)
-
-            args.respect_robots = True
-            args.refresh_cache = True
-            with mock.patch.object(esmo_collect.Fetcher, "_load_robots", return_value=robots):
-                fetcher = esmo_collect.Fetcher(args)
-                with self.assertRaisesRegex(RuntimeError, "robots.txt disallows"):
-                    fetcher.fetch(url)
 
     def test_collect_category_rejects_incomplete_pagination(self):
         first_page_only = POSTER_HTML.replace(

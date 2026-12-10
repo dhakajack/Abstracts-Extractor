@@ -236,8 +236,9 @@ structured `location`, `city`, and `country` author fields; `affiliation` is
 left blank because the listing does not expose institutions. Unnumbered
 session/programme items are skipped by default; use `--include-unnumbered` when
 those schedule records are wanted. At the time of the original investigation, the cslide robots file disallowed
-all paths. The collector treats disallow rules as advisory warnings by default,
-uses a browser-like user agent, and applies delay plus jitter. Use
-`--respect-robots` for hard enforcement. These technical behaviors do not
+all paths. At that historical stage, the collector treated disallow rules as
+advisory warnings by default, used a browser-like user agent, and applied delay
+plus jitter; `--respect-robots` enabled enforcement. That default was superseded
+on 10 December 2026 by default enforcement; see the current collector guide. These technical behaviors do not
 establish access or redistribution permission; consult current source conditions.
 See [Collectors](docs/COLLECTORS.md) for current operational guidance.

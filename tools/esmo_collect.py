@@ -15,6 +15,7 @@ import random
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
@@ -428,14 +429,113 @@ def clean_title(title: str, abstract_number: str = "") -> str:
     return clean_text(title)
 
 
+ROBOTS_PRODUCT_TOKEN = "MeetingRecordCollector"
+ROBOTS_MAX_AGE = 24 * 60 * 60
+ROBOTS_MAX_BYTES = 512 * 1024
+
+
+class RobotsPolicyError(RuntimeError):
+    """Remote access was denied or its robots policy could not be established."""
+
+
+def robots_path(value: str, *, pattern: bool = False) -> str:
+    """Normalize UTF-8/percent escapes without decoding reserved URI octets."""
+    def escape(match: re.Match[str]) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char.isascii() and (char.isalnum() or char in "-._~") else "%" + match.group(1).upper()
+
+    value = re.sub(r"%([0-9a-fA-F]{2})", escape, value)
+    return urllib.parse.quote(value, safe="/!&'()+,;=:@?%-._~" + ("*$" if pattern else ""))
+
+
+class RobotsPolicy(urllib.robotparser.RobotFileParser):
+    """Reuse stdlib group parsing, correcting RFC 9309 matching semantics.
+
+    The stdlib matcher selects the first rule/group, and identifies our old
+    browser-like header as Mozilla. Keep group parsing but merge product-token
+    groups and use longest patterns, Allow ties, wildcards and end anchors.
+    """
+
+    def _add_entry(self, entry: Any) -> None:
+        self.entries.append(entry)
+
+    def parse(self, lines: list[str]) -> None:
+        prepared = []
+        invalid = False
+        agents = 0
+        rules = 0
+        for raw in lines:
+            line = raw.lstrip("\ufeff").split("#", 1)[0].strip()
+            if not line:
+                continue
+            key, sep, value = line.partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if not sep:
+                invalid = True
+                continue
+            if key == "user-agent":
+                if not re.fullmatch(r"[A-Za-z_-]+|\*", value):
+                    invalid = True
+                    continue
+                agents += 1
+            elif key in {"allow", "disallow"}:
+                if value and not value.startswith(("/", "*")):
+                    invalid = True
+                    continue
+                rules += 1
+                # Protect original escapes and URI punctuation from stdlib's
+                # unquote/urlparse/quote sequence; decode twice in can_fetch.
+                value = urllib.parse.quote(urllib.parse.quote(value, safe=""), safe="")
+            prepared.append(f"{key}: {value}")
+        if invalid and (not agents or not rules):
+            raise ValueError("robots.txt has no usable policy among malformed lines")
+        # Blank lines do not end RFC groups; retain a final rule-free group.
+        super().parse(prepared + ["Allow:"])
+
+    def can_fetch(self, useragent: str, url: str) -> bool:
+        if self.disallow_all:
+            return False
+        if self.allow_all:
+            return True
+        if not self.last_checked:
+            return False
+        parts = urllib.parse.urlsplit(url)
+        path = robots_path((parts.path or "/") + ("?" + parts.query if parts.query else ""))
+        if parts.path == "/robots.txt":
+            return True
+        groups = [entry for entry in self.entries if any(agent.casefold() == useragent.casefold() for agent in entry.useragents)]
+        if not groups:
+            groups = [entry for entry in self.entries if "*" in entry.useragents]
+        matches = []
+        for entry in groups:
+            for rule in entry.rulelines:
+                raw = urllib.parse.unquote(urllib.parse.unquote(rule.path))
+                if not raw:
+                    continue
+                pattern = robots_path(raw, pattern=True)
+                anchored = pattern.endswith("$")
+                pattern = pattern[:-1] if anchored else pattern
+                expression = "^" + ".*".join(re.escape(part) for part in pattern.split("*"))
+                if anchored:
+                    expression += "$"
+                if re.search(expression, path):
+                    specificity = len(urllib.parse.unquote_to_bytes(pattern.replace("*", "")))
+                    matches.append((specificity, rule.allowance))
+        return max(matches)[1] if matches else True
+
+
 class Fetcher:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.cache_dir = Path(args.cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.user_agent = args.user_agent
-        self.robot_parser = self._load_robots()
-        self._robots_warning_emitted = False
+        if ROBOTS_PRODUCT_TOKEN.casefold() not in self.user_agent.casefold():
+            self.user_agent += f" {ROBOTS_PRODUCT_TOKEN}/0.1"
+        self._robots_policies: dict[str, tuple[float, RobotsPolicy | RobotsPolicyError]] = {}
+        if not args.respect_robots:
+            log(args, "WARNING: --ignore-robots explicitly disables robots enforcement for this run. "
+                "Use only with independently established authorization; this option grants none.", warning=True)
         self._playwright: Any | None = None
         self._browser: Any | None = None
         self._context: Any | None = None
@@ -457,22 +557,55 @@ class Fetcher:
             self._playwright.stop()
             self._playwright = None
 
-    def _load_robots(self) -> urllib.robotparser.RobotFileParser | None:
-        robots_url = urljoin(self.args.base_url, "/robots.txt")
-        parser = urllib.robotparser.RobotFileParser()
-        parser.set_url(robots_url)
+    def _load_robots(self, origin: str) -> RobotsPolicy:
+        robots_url = origin + "/robots.txt"
+        parser = RobotsPolicy(robots_url)
         try:
-            with urllib.request.urlopen(
-                urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent}),
-                timeout=20,
+            # Bound redirect chains while following at least five hops.
+            redirects = urllib.request.HTTPRedirectHandler()
+            redirects.max_redirections = 5
+            redirects.max_repeats = 5
+            opener = urllib.request.build_opener(redirects)
+            with opener.open(
+                urllib.request.Request(robots_url, headers={"User-Agent": self.user_agent}), timeout=20,
             ) as response:
-                content = response.read().decode("utf-8", "replace")
-            parser.parse(content.splitlines())
+                content = response.read(ROBOTS_MAX_BYTES + 1)
+            if len(content) > ROBOTS_MAX_BYTES:
+                raise ValueError("robots.txt exceeds the 512 KiB processing limit")
+            text = content.decode("utf-8-sig", "replace")
+            if re.search(r"<(?:!doctype|html|head|body)\b", text, re.IGNORECASE) or is_waf_challenge(text):
+                raise ValueError("robots.txt returned HTML or a challenge rather than a robots policy")
+            parser.parse(text.splitlines())
             log(self.args, f"Loaded robots.txt from {robots_url}")
             return parser
-        except Exception as exc:
-            log(self.args, f"Warning: could not read robots.txt from {robots_url}: {exc}", warning=True)
-            return None
+        except urllib.error.HTTPError as exc:
+            if exc.code in {404, 410}:
+                parser.allow_all = True
+                log(self.args, f"No robots.txt at {robots_url} (HTTP {exc.code}); no directives available")
+                return parser
+            raise RobotsPolicyError(f"Cannot establish robots.txt policy at {robots_url}: HTTP {exc.code}; collection deferred") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise RobotsPolicyError(f"Cannot establish robots.txt policy at {robots_url}: {exc}; collection deferred") from exc
+
+    def _check_robots(self, url: str) -> None:
+        if not self.args.respect_robots:
+            return
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            raise RobotsPolicyError(f"Cannot check robots.txt for unsupported URL: {url}")
+        origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+        cached = self._robots_policies.get(origin)
+        if cached is None or time.monotonic() - cached[0] >= ROBOTS_MAX_AGE:
+            try:
+                policy = self._load_robots(origin)
+            except RobotsPolicyError as exc:
+                policy = exc
+            self._robots_policies[origin] = (time.monotonic(), policy)
+        policy = self._robots_policies[origin][1]
+        if isinstance(policy, RobotsPolicyError):
+            raise RobotsPolicyError(f"Prevented request to {url}: {policy}") from policy
+        if not policy.can_fetch(ROBOTS_PRODUCT_TOKEN, url):
+            raise RobotsPolicyError(f"robots.txt disallows fetching {url} for product token {ROBOTS_PRODUCT_TOKEN!r}")
 
     def fetch(self, url: str) -> str:
         cache_path = self.cache_dir / stable_cache_name(url)
@@ -482,17 +615,7 @@ class Fetcher:
                 log(self.args, f"Cache hit: {url}")
                 return cached
             log(self.args, f"Ignoring cached AWS WAF challenge: {url}", warning=True)
-        if self.robot_parser and not self.robot_parser.can_fetch(self.user_agent, url):
-            if not self.args.respect_robots:
-                if not self._robots_warning_emitted:
-                    log(
-                        self.args,
-                        f"Warning: robots.txt disallows {url}; proceeding because --respect-robots is not set",
-                        warning=True,
-                    )
-                    self._robots_warning_emitted = True
-            else:
-                raise RuntimeError(f"robots.txt disallows fetching {url} for user-agent {self.user_agent!r}")
+        self._check_robots(url)
         log(self.args, f"Fetching: {url}")
         if self.args.delay > 0 or self.args.jitter > 0:
             time.sleep(self.args.delay + random.uniform(0.0, max(self.args.jitter, 0.0)))
@@ -503,20 +626,61 @@ class Fetcher:
         return body
 
     def _fetch_browser_html(self, url: str) -> str:
-        if self._context is None:
-            return self._bootstrap_browser(url)
+        for _hop in range(11):
+            self._check_robots(url)
+            if self._context is None:
+                return self._bootstrap_browser(url)
+            # APIRequestContext requests bypass browser routes. Inspect every
+            # redirect target ourselves before allowing another HTTP request.
+            response = self._context.request.get(url, timeout=self.args.browser_timeout_ms, max_redirects=0)
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("location")
+                if not location:
+                    raise RuntimeError(f"HTTP redirect without Location while fetching {url}")
+                url = urllib.parse.urljoin(url, location)
+                continue
+            body = response.text()
+            if is_waf_challenge(body) or response.status == 202:
+                log(self.args, f"Refreshing expired AWS WAF session: {url}", warning=True)
+                self.close()
+                return self._bootstrap_browser(url)
+            if response.status >= 400:
+                raise RuntimeError(f"HTTP {response.status} while fetching {url}")
+            return body
+        raise RuntimeError(f"Too many collection redirects while fetching {url}")
 
-        response = self._context.request.get(url, timeout=self.args.browser_timeout_ms)
-        body = response.text()
-        if is_waf_challenge(body) or response.status in {202, 403}:
-            log(self.args, f"Refreshing expired AWS WAF session: {url}", warning=True)
-            self.close()
-            return self._bootstrap_browser(url)
-        if response.status >= 400:
-            raise RuntimeError(f"HTTP {response.status} while fetching {url}")
-        return body
+    def _route_browser_request(self, route: Any, blocked: list[RuntimeError]) -> None:
+        # Chromium does not route redirected requests again. Fetch with automatic
+        # redirects disabled, check every hop, then fulfill with the final response.
+        url = route.request.url
+        method = route.request.method
+        try:
+            for _hop in range(11):
+                self._check_robots(url)
+                options: dict[str, Any] = {"url": url, "max_redirects": 0, "timeout": self.args.browser_timeout_ms}
+                if method != route.request.method:
+                    options.update(method=method, post_data="")
+                response = route.fetch(**options)
+                if response.status not in {301, 302, 303, 307, 308}:
+                    route.fulfill(response=response)
+                    return
+                location = response.headers.get("location")
+                if not location:
+                    raise RuntimeError(f"HTTP redirect without Location while fetching {url}")
+                if response.status == 303 or (response.status in {301, 302} and method == "POST"):
+                    method = "GET"
+                url = urllib.parse.urljoin(url, location)
+            raise RuntimeError(f"Too many browser redirects while fetching {url}")
+        except Exception as exc:
+            error = exc if isinstance(exc, RuntimeError) else RuntimeError(f"Browser request failed at {url}: {exc}")
+            blocked.append(error)
+            log(self.args, str(error), warning=True)
+            route.abort("blockedbyclient")
 
     def _bootstrap_browser(self, url: str) -> str:
+        self._check_robots(url)
+        blocked: list[RuntimeError] = []
+
         try:
             from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
             from playwright.sync_api import sync_playwright
@@ -527,7 +691,8 @@ class Fetcher:
         try:
             self._playwright = sync_playwright().start()
             self._browser = self._playwright.chromium.launch(headless=not self.args.headed)
-            self._context = self._browser.new_context()
+            self._context = self._browser.new_context(user_agent=self.user_agent, service_workers="block")
+            self._context.route("**/*", lambda route: self._route_browser_request(route, blocked))
             page = self._context.new_page()
             page.goto(url, wait_until="domcontentloaded", timeout=self.args.browser_timeout_ms)
             page.locator(PROGRAMME_READY_SELECTOR).first.wait_for(
@@ -536,11 +701,17 @@ class Fetcher:
             )
             body = page.content()
             page.close()
+            if blocked:
+                raise blocked[0]
         except PlaywrightTimeoutError as exc:
             self.close()
+            if blocked:
+                raise blocked[0] from exc
             raise RuntimeError(f"Timed out waiting for cslide programme results at {url}") from exc
         except Exception:
             self.close()
+            if blocked:
+                raise blocked[0]
             raise
         if is_waf_challenge(body):
             self.close()
@@ -717,7 +888,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
     parser.add_argument("--headed", action="store_true", help="Show Chromium while establishing the cslide session")
     parser.add_argument("--browser-timeout-ms", type=int, default=60_000, help="Browser/request timeout in milliseconds")
-    parser.add_argument("--respect-robots", action="store_true", help="Treat robots.txt disallow rules as hard errors")
+    robots = parser.add_mutually_exclusive_group()
+    robots.add_argument("--respect-robots", dest="respect_robots", action="store_true", help="Respect robots.txt directives (default)")
+    robots.add_argument("--ignore-robots", dest="respect_robots", action="store_false", help="Explicitly override robots checks only with independently established authorization; emits a warning")
+    parser.set_defaults(respect_robots=True)
     return parser
 
 

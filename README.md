@@ -229,15 +229,20 @@ timing observation and its missing benchmark conditions are preserved in
 
 ## Data access and responsible use
 
-The [MIT license](LICENSE) applies to project software, not third-party content,
+The software is distributed under the [MIT license](LICENSE). The bundled
+ChEMBL-derived reference vocabularies are distributed separately under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/); see
+[third-party notices](THIRD_PARTY_NOTICES.md) for attribution, provenance and
+input-specific licensing terms. MIT does not grant rights to third-party content,
 databases or services. Public technical access does not establish permission to
 collect, process or redistribute data. Users must assess applicable access,
 licensing, privacy and communication conditions. Commercial integrations require
 appropriate access and confer no independent data rights.
 
-The cslide collector currently treats robots disallow rules as advisory by
-default; `--respect-robots` enables hard enforcement. Review source conditions
-before use. Keep credentials, profiles, generated data and contact information
+The ESMO/cslide collector respects applicable robots.txt directives by default.
+Collection remains subject to source access conditions and licensing requirements;
+see [access policy details](docs/COLLECTORS.md#robots-policy-and-network-access).
+Keep credentials, profiles, generated data and contact information
 outside version control. Review recipients and content before drafting/sending;
 human review alone does not establish permission for outreach.
 

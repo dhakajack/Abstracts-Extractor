@@ -208,12 +208,8 @@ is currently accessible or that all meetings on the same platform are supported.
 Public technical accessibility does not establish authorization to collect or
 redistribute the information. Check source conditions before collection.
 
-For cslide, `--respect-robots` makes disallow rules hard errors. **The current
-default is advisory warnings**, not hard enforcement. Consider using this flag
-on the ESMO commands above and obtain an appropriate access route if disallowed.
-The collector uses a browser-like user agent and establishes a Chromium session
-for the site's JavaScript challenge; neither establishes permission. Changing
-the default is a separate implementation decision.
+For ESMO/cslide, robots directives are now enforced by default. See the
+[policy and options](#robots-policy-and-network-access) below before collection.
 
 | Collector | Cache and output behavior | Limit and refresh details |
 | --- | --- | --- |
@@ -241,3 +237,77 @@ supports asynchronous result polling (`--max-poll-attempts 30`,
 
 The ENA release date above is retained from the original operational notes;
 this documentation review did not verify remote publication or embargo status.
+
+## Robots policy and network access
+
+As of 10 December 2026, the ESMO/cslide collector **respects robots.txt by
+default**. `--respect-robots` is retained as an explicit spelling of that default.
+`--ignore-robots` is a separate, affirmative override, appropriate only after
+independently establishing authorization for the intended access. It prints a
+conspicuous warning even with `--quiet`. Combining both flags is an error.
+There is no interactive approval and no automatic switch to the override.
+
+Checks use the `MeetingRecordCollector` product token, which is included in
+HTTP and browser User-Agent headers, including when a custom header is supplied.
+Matching combines applicable product-token groups, uses wildcard groups only
+when no product-token group exists, and chooses the longest matching path rule
+with Allow winning ties. Wildcards, end anchors, queries, UTF-8 paths and percent
+escapes are handled by a narrow extension of the existing standard-library
+parser. See [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html).
+
+Before each new programme/pagination HTTP request, browser navigation or browser
+subresource request, the collector checks that origin's policy. HTTP redirects
+are checked hop by hop. Browser requests use fetch/fulfill routing with automatic
+redirects disabled because Chromium does not reroute redirected requests; every
+redirect destination is checked before fetching. Service workers are disabled
+so they cannot bypass these checks. A denied/unknown policy stops collection
+with the affected URL and reason, without transport fallback or WAF recovery.
+A plain HTTP 403 collection response also stops; only recognizable challenge
+content or the existing HTTP 202 session state can trigger WAF session recovery.
+Browser redirect responses are fulfilled with the final permitted response;
+the browser retains the original request URL, so relative-resource or script
+behavior on redirecting sites may differ. This request-handling change has
+mocked coverage, not live cslide integration verification.
+
+### Robots retrieval outcomes
+
+| Result | Default behavior |
+| --- | --- |
+| Successful empty file, or valid policy with no applicable restrictions | Proceed subject to other access conditions |
+| Applicable Disallow | Stop before issuing the collection request |
+| HTTP 404 or 410 | Treat as absent directives; log that distinction |
+| HTTP 401/403, 429, other HTTP errors, server failures, timeout/network failure | Defer collection with a diagnostic; no automatic retry or permissive fallback |
+| Robots redirects | Follow up to five consecutive redirects, including cross-origin; apply the resulting policy to the original origin; unresolved chains defer collection |
+| Partially malformed text | Retain parseable rules; wholly malformed text without a usable policy defers collection |
+| HTML/challenge response, or file exceeding 512 KiB | Defer; do not treat it as an empty policy |
+
+Stopping on 401/403 and other 4xx responses except 404/410 is deliberately more
+conservative than RFC 9309's permitted 4xx default. Transient errors defer a run
+rather than establish permission. A new run can retry policy retrieval; ordinary
+collection/session retries never turn enforcement off.
+
+Policies and failures are cached only in memory per origin for at most 24 hours,
+including any redirect destination origins used for collection. They are
+rechecked after expiry and on a new run. An override is not stored in data,
+profiles or configuration. There is no persistent stale policy fallback.
+
+Valid local HTML cache hits and `--source-html` parsing require no robots fetch
+or new collection request. `--refresh-cache`, uncached pages during resumption,
+and cached challenge pages that must be refetched require policy checks. A
+subsequent Disallow does not delete cached pages or normalized outputs, and a
+blocked refresh leaves the existing page cache intact. Robots rules govern
+remote automated access; retention/use/redistribution of local material has
+separate conditions.
+
+Robots compliance is not authorization. An absent Disallow does not override
+access conditions or data licensing, and the override itself confers no rights.
+No comprehensive legal or regulatory compliance claim is made.
+
+### Other collector families
+
+ASCO uses GraphQL, AbstractsOnline uses OE3 platform APIs, and ENA uses the EORTC
+programme JSON API/bootstrap. ASH collects HTML programme/session/paper pages.
+None currently implements robots handling, and there is no shared request-policy
+helper. API access is not assumed exempt from source conditions. A separate
+review should consider the appropriate policy for each API and conventional HTML
+source, especially ASH; this change does not alter those collectors.

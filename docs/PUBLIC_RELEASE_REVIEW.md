@@ -82,7 +82,7 @@ relative paths; the machine-specific Windows/WSL checkout path is now a placehol
 - **Identity resolution:** a unique strong normalized name can be selected without
   location confirmation. Context gates apply to weak variants and duplicate
   disambiguation; documentation avoids claiming every match requires context.
-- **Robots:** cslide currently warns by default; `--respect-robots` enforces
+- **Robots (historical review finding):** cslide then warned by default; `--respect-robots` enforced
   disallows. Historical observations about the remote robots file are labeled
   historical rather than asserted as current facts. No behavior was changed.
 - **Cache limitation:** the title-discovery cache key includes affiliation but
@@ -173,3 +173,25 @@ are a licensed synthetic offline dataset, CI using existing unit tests, an expli
 LLM-free early-report CLI, complete model-request cache fingerprints, a review
 of cslide access defaults, dependency/version testing, and measured analytical
 validation. These require separate implementation decisions or approval.
+
+## Follow-up: robots enforcement — 10 December 2026
+
+The former advisory default has been addressed: ESMO/cslide now enforces robots
+directives before remote requests. `--respect-robots` remains accepted;
+`--ignore-robots` is an explicit, warned override and cannot be combined with it.
+Unknown/transiently unavailable policies defer collection; local cache processing
+remains possible. Current behavior and the conservative failure policy are in
+[Collectors](COLLECTORS.md#robots-policy-and-network-access). The original review
+finding and access-default recommendation above are retained as historical
+records, not descriptions of the new default. Broader collector access-policy
+review remains separate.
+
+Verification for this follow-up: 38 focused ESMO tests passed. The full public-file
+copy, including the new tests, ran 290 tests successfully with two private-page
+tests skipped (288 passed). The local working-tree run had 289 passes and the
+same single stale, untracked directory-page failure recorded in the original
+review. No fixtures were changed to mask it. `git diff --check` passes. These
+checks used synthetic policies and mocked clients; no live conference access was
+performed. Browser redirect fulfillment retains the original request URL, so
+relative-resource/script behavior remains a live-integration limitation to review
+only where access is permitted.
