@@ -1,5 +1,11 @@
 # Handover: Expanding the ASCO Outreach Pipeline to Other Oncology Meetings
 
+> Historical development record: the “current” state and proposed expansion
+> below describe an earlier ASCO-focused stage. ESMO, AbstractsOnline, ASH and ENA
+> collectors are now implemented. Use [README](README.md),
+> [Architecture](docs/ARCHITECTURE.md) and [Collectors](docs/COLLECTORS.md) for
+> current behavior; this record retains the original plans and operational lessons.
+
 ## Current State
 
 The current pipeline is working end-to-end for ASCO:
@@ -197,7 +203,7 @@ Recent combined run:
   already-sent rows will be skipped.
 - Template formula columns should ideally be literal values. Formula values can
   work only if Excel has calculated and saved cached values.
-- Local template images such as `thx_logo.png` are embedded inline into Outlook drafts.
+- Local template images such as `CompanyLogo.png` are embedded inline into Outlook drafts.
 
 ## Recommended First Task in Fresh Chat
 
@@ -229,8 +235,9 @@ does not store full abstract bodies. ESMO author place strings are emitted as
 structured `location`, `city`, and `country` author fields; `affiliation` is
 left blank because the listing does not expose institutions. Unnumbered
 session/programme items are skipped by default; use `--include-unnumbered` when
-those schedule records are wanted. The cslide robots file currently disallows
-all paths, but there is no equivalent complete PDF/export source for poster
-listings, so the collector treats robots disallow rules as advisory warnings by
-default, uses a browser-like user agent, and keeps requests courteous with
-delay plus jitter. Use `--respect-robots` to restore hard robots enforcement.
+those schedule records are wanted. At the time of the original investigation, the cslide robots file disallowed
+all paths. The collector treats disallow rules as advisory warnings by default,
+uses a browser-like user agent, and applies delay plus jitter. Use
+`--respect-robots` for hard enforcement. These technical behaviors do not
+establish access or redistribution permission; consult current source conditions.
+See [Collectors](docs/COLLECTORS.md) for current operational guidance.

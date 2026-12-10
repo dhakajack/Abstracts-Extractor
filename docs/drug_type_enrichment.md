@@ -1,5 +1,7 @@
 # Sourced drug-type enrichment
 
+[Project overview](../README.md) · [Analysis guide](ANALYSIS.md)
+
 `tools/enrich_drug_types.py` optionally refines the conservative
 `an investigational agent` values in an early-author Excel workbook. It does
 not change drug types that were already supported by an abstract title.
@@ -20,6 +22,9 @@ The application replaces a placeholder only when all of these checks pass:
   the proposed modality, mechanism, or target description;
 - the evidence has no material conflict.
 
+These gates combine model-reported identity/evidence judgments with local
+checks that a claimed authoritative URL appeared in the search evidence. They
+do not independently validate the source text or guarantee a correct description.
 Otherwise the placeholder remains unchanged. Author and contact fields are not
 sent to the model. The source workbook is never modified in place.
 
@@ -62,3 +67,10 @@ The output adds `drug_type_original`, enrichment status, confidence, reason,
 source URLs, actual web-search use, model, and timestamp columns. Full results
 are stored in SQLite and as JSON cache files. `--resume` reuses an entry only
 when the model, prompt version, drug name, and supplied row contexts match.
+
+The configured model name in these examples comes from the implementation;
+this documentation review did not make paid calls or verify account access.
+Unlike title discovery, this stage intentionally uses outside knowledge.
+It sends drug names and selected scientific row contexts (including titles,
+identifiers, source URLs and prior drug annotations), not author/contact columns.
+Review source permissions and the resulting evidence before using descriptions.

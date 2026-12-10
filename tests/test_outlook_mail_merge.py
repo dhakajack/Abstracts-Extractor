@@ -255,7 +255,7 @@ Template-Id: test-template-v1
             input_path = directory_path / "input.xlsx"
             out_path = directory_path / "out.xlsx"
             template_path = directory_path / "template.html"
-            image_path = directory_path / "thx_logo.png"
+            image_path = directory_path / "CompanyLogo.png"
             image_path.write_bytes(b"fake png")
             write_template(
                 template_path,
@@ -263,8 +263,8 @@ Template-Id: test-template-v1
 Template-Id: image-template-v1
 
 <p>Hello {{first_author}}</p>
-<img src="thx_logo.png" alt="logo" />
-<img src='thx_logo.png' />
+<img src="CompanyLogo.png" alt="logo" />
+<img src='CompanyLogo.png' />
 """,
             )
             write_workbook(input_path, ["first_author", "all_email_addresses"], [["Alice Smith", "alice@example.test"]])
@@ -274,9 +274,9 @@ Template-Id: image-template-v1
 
         self.assertEqual(created, 1)
         body = adapter.drafts[0]["body_html"]
-        self.assertIn('src="cid:thx_logo.png"', body)
-        self.assertIn("src='cid:thx_logo.png'", body)
-        self.assertEqual(adapter.drafts[0]["inline_images"], (merge.InlineImage(image_path.resolve(), "thx_logo.png"),))
+        self.assertIn('src="cid:CompanyLogo.png"', body)
+        self.assertIn("src='cid:CompanyLogo.png'", body)
+        self.assertEqual(adapter.drafts[0]["inline_images"], (merge.InlineImage(image_path.resolve(), "CompanyLogo.png"),))
 
     def test_embed_local_images_leaves_existing_remote_cid_and_data_sources(self):
         with tempfile.TemporaryDirectory() as directory:
