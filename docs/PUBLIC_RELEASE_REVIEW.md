@@ -122,12 +122,11 @@ relative paths; the machine-specific Windows/WSL checkout path is now a placehol
 
 ## Public-release concerns
 
-1. **Branding remains in the presentation.** The employer-specific template
-   logos have been replaced with `templates/CompanyLogo.png`. The tracked
-   `MeetingColletor.pptx` still contains an embedded screenshot of an earlier
-   invitation with employer text and a real reply-to address. Plain text search
-   misses this. Review/remove/replace the presentation separately before treating
-   redaction as complete.
+1. **Logo and presentation follow-up.** The employer-specific template logos
+   have been replaced with `templates/CompanyLogo.png`. Following the initial
+   screenshot findings, the maintainer supplied the revised presentation
+   [MeetingCollector.pptx](../MeetingCollector.pptx); the previous presentation
+   with the misspelled filename has been removed.
 2. **Personal/template content remains.** Both invitation templates retain a real
    sender reply-to setting. The second includes named staff and meeting/booth
    details; the first has an apparent stray trailing character in paragraph markup.
