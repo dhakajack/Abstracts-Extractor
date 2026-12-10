@@ -2,6 +2,41 @@
 
 [Project overview](../README.md)
 
+## Quick-start analytical workflow
+
+The commands below continue the [collection-to-workbook quick start](../README.md#installation-and-quick-start).
+Run them from the repository root after collecting `data/test_gu_2025.jsonl`.
+The deterministic report and model discovery are separate paths: the model tool
+recomputes local matching from JSONL and SQLite, not the deterministic workbook.
+The early-author CLI requires the model analysis database, whether newly created
+or reused from a matching run.
+
+```bash
+# Network-backed reference build; reuse the SQLite database on later runs.
+.venv/bin/python tools/build_drug_vocabulary.py \
+  --sqlite-out data/chembl_cancer.sqlite --tsv-out data/drugs_chembl_cancer.tsv
+.venv/bin/python tools/title_drug_report.py \
+  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
+  --out data/test_gu_2025_titles.xlsx
+# Optional model branch: API key and model access required.
+.venv/bin/python tools/title_llm_drug_discovery.py \
+  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
+  --analysis-db data/test_gu_2025_title_llm.sqlite \
+  --out data/test_gu_2025_titles_llm.xlsx --resume
+# Requires the analysis database produced above (or an existing matching run).
+.venv/bin/python tools/early_author_report.py \
+  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
+  --llm-db data/test_gu_2025_title_llm.sqlite \
+  --out data/test_gu_2025_early_drug_authors.xlsx
+```
+
+The reference build may take substantial time; reuse the SQLite database on
+later runs. The small dataset may yield no early-development candidates. The
+optional model step requires an API key and model access. For deterministic
+reporting without SQLite construction, use the [committed TSV](#reference-data-and-deterministic-matching).
+The following sections retain larger-meeting command variants and explicit
+model, batch-size, delay and jitter options.
+
 ## Drug Vocabulary And Title Reports
 
 Build a cancer-focused ChEMBL vocabulary:

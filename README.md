@@ -134,29 +134,38 @@ Prompts request `NA` for unsupported drug types; structured output and parser
 filters do not guarantee faithful extraction. Model mentions carry vocabulary
 membership categories, confidence and reasons; SQLite and JSON caches preserve
 results for reuse. Review errors and omissions.
-[Analysis](docs/ANALYSIS.md) includes cache limitations and a synthetic ABC-123
-example demonstrating unknown type retention.
+[Analysis](docs/ANALYSIS.md) describes the extraction contract and cache limitations.
 
-Representative workflow after collecting `data/test_gu_2025.jsonl`:
+**Synthetic illustration:** assume ABC-123 is absent from the reference vocabulary.
 
-```bash
-# Network-backed reference build; reuse the SQLite database on later runs.
-.venv/bin/python tools/build_drug_vocabulary.py \
-  --sqlite-out data/chembl_cancer.sqlite --tsv-out data/drugs_chembl_cancer.tsv
-.venv/bin/python tools/title_drug_report.py \
-  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
-  --out data/test_gu_2025_titles.xlsx
-# Optional model branch: API key and model access required.
-.venv/bin/python tools/title_llm_drug_discovery.py \
-  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
-  --analysis-db data/test_gu_2025_title_llm.sqlite \
-  --out data/test_gu_2025_titles_llm.xlsx --resume
-# Requires the analysis database produced above (or an existing matching run).
-.venv/bin/python tools/early_author_report.py \
-  --input data/test_gu_2025.jsonl --drug-db data/chembl_cancer.sqlite \
-  --llm-db data/test_gu_2025_title_llm.sqlite \
-  --out data/test_gu_2025_early_drug_authors.xlsx
-```
+> Phase I evaluation of investigational agent ABC-123 in advanced KRAS-mutant colorectal cancer
+
+| Analytical stage or field | Illustrative result |
+| --- | --- |
+| Deterministic vocabulary matching | No matching therapeutic agent |
+| LLM-assisted agent identification | `ABC-123` |
+| Target cancer | KRAS-mutant colorectal cancer |
+| Drug type | `NA` — not established by the title |
+| Drug-use context | `interventional` |
+
+This illustrates recognition of an explicitly named agent beyond the vocabulary
+while leaving unsupported type information unknown. It is not an actual model
+response, validation result or measured performance claim. The
+[detailed example](docs/ANALYSIS.md#synthetic-illustration-not-a-benchmark)
+explains schema fields, locally assigned classifications and limitations.
+
+The analytical workflow is:
+
+1. Build or reuse the ChEMBL-derived oncology drug vocabulary.
+2. Generate a model-free deterministic title drug report from normalized records.
+3. Optionally run LLM-assisted title discovery and annotation. This is a separate
+   analytical path that recomputes local matching rather than consuming the
+   deterministic Excel workbook.
+4. Generate the early-development drug and investigator report using normalized
+   records, vocabulary SQLite and the **required existing LLM analysis database**.
+
+See the [complete runnable analytical workflow](docs/ANALYSIS.md#quick-start-analytical-workflow)
+for commands, configuration options and limitations.
 
 The reference build may take substantial time; the small dataset may yield no
 early-development candidates. For a model-free drug report, use the committed
@@ -199,12 +208,24 @@ Generated datasets, caches and profiles belong under ignored `data/`.
 .venv/bin/python -m unittest discover tests
 ```
 
-Tests use synthetic data and mocked integrations; commercial services and
-Outlook are not required. Two tests skip without untracked saved directory
-pages. Tests exercise parsing, schema boundaries, analysis, matching, browser
-states and tracking; they do not establish live platform availability or formal
-precision/recall. The historical local report-generation timing observation and
-its missing benchmark conditions are preserved in [Operations](docs/OPERATIONS.md#performance-evidence).
+The automated suite covers collector parsing, schema validation, architectural
+boundaries, deterministic drug matching, model annotation handling, investigator
+entity resolution, workbook generation, browser state transitions and email
+tracking.
+
+In the December 2026 tracked-files-only verification using Python 3.10.12,
+**265 of 267 tests passed, with two skipped and no failures**. The skipped tests
+depend on untracked local ASCO directory reference pages, which are not public
+repository prerequisites. This is a dated verification result, not a continuously
+maintained test count; see the [verification record](docs/PUBLIC_RELEASE_REVIEW.md#verification).
+
+Tests use synthetic data and mocked integrations and require no commercial
+database access, OpenAI API key or Outlook. They establish software behavior
+under tested conditions, not live third-party platform availability or formal
+analytical precision and recall. [Testing details](docs/OPERATIONS.md#tests)
+include local reference-page limitations. The historical local report-generation
+timing observation and its missing benchmark conditions are preserved in
+[Operations](docs/OPERATIONS.md#performance-evidence).
 
 ## Data access and responsible use
 
