@@ -248,9 +248,6 @@ human review alone does not establish permission for outreach.
 
 ## Development context
 
-Abstracts-Extractor is an independent project by Jack Welch, MD, PhD, a
-physician-scientist with a background in oncology clinical development,
-experimental therapeutics and computational biology. Developed on his own time,
-it combines
-domain-informed design, conventional programming and AI-assisted software
-development to make conference information more accessible and useful.
+Abstracts-Extractor is an independent project developed by Jack Welch, MD, PhD, a physician-scientist with a background in oncology clinical development, experimental therapeutics and computational biology.
+
+The project combines domain-informed architectural design, conventional programming and AI-assisted software development, with an emphasis on reusable scientific infrastructure, evidence-grounded analysis and practical research workflows.
